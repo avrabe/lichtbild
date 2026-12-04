@@ -119,9 +119,41 @@ Query: `who` (a library, or `all` for every library the person may see; the defa
 
 ### `GET /items/{id}`
 
-`{"item": Item, "place": "Lüneburg", "lat": 53.25, "lon": 10.41, "estimated_place": false}`.
-`place`, `lat`, `lon` are `null` when the item has no position. `404` when
+What the web viewer's panels show:
+
+```json
+{
+  "item": Item,
+  "place": "Lüneburg", "lat": 53.25, "lon": 10.41, "estimated_place": false,
+  "taken_offset": "+02:00", "date_source": "exif",
+  "camera": [{"label": "Camera", "value": "..."}],
+  "faces": [{"face": "face/4711/0", "key": 0, "person": 3, "name": "Paul", "confirmed": true}],
+  "things": [{"name": "dog", "count": 2}],
+  "text": ["lines read in the picture"],
+  "transcript": [{"start": 0.0, "end": 2.5, "text": "what was said"}],
+  "copies": 1
+}
+```
+
+`place`, `lat`, `lon` are `null` when the item has no position. A face's
+`person` and `name` are `null` while it is not named (or names someone the
+person has no photos of); hidden people's faces are left out. Lists are empty
+when there is nothing (videos have no faces, photos no transcript). `404` when
 the item does not exist or the person may not see it.
+
+### `PUT /items/{id}/hidden`, `DELETE /items/{id}/hidden`
+
+Hide for this person only, or show again. `204`.
+
+### `POST /items/hidden`, `POST /items/fav`
+
+Body `{"ids": [...], "hidden": true}` or `{"ids": [...], "fav": true}` (at
+most 2000 ids). Items the person may not see are left alone. Answers
+`{"changed": n}`.
+
+### `GET /hidden`
+
+`{"items": [Item, ...]}`: what this person hid, newest first.
 
 ### `PUT /items/{id}/fav`, `DELETE /items/{id}/fav`
 
@@ -156,6 +188,75 @@ the named people this person has photos of.
 ### `GET /albums/{id}/items`
 
 `{"items": [Item, ...]}`.
+
+### Changing albums
+
+Only the album's owner changes it; for anyone else it answers `404`.
+
+- `POST /albums` with `{"name": "...", "ids": [...]}` (ids optional):
+  answers `201 {"id": 7}`.
+- `PATCH /albums/{id}` with `{"name": "...", "shared": true}` (either
+  field): rename, or share with the household. `204`.
+- `DELETE /albums/{id}`: the album goes, its pictures stay. `204`.
+- `POST /albums/{id}/items` and `POST /albums/{id}/remove` with
+  `{"ids": [...]}`: add or take out. `{"changed": n}`.
+
+## Memories
+
+### `GET /home`
+
+What the web's home page shows:
+
+```json
+{
+  "libraries": [{"who": "alex", "title": "alex", "count": 1200, "years": ["2009", "2026"], "latest": [Item]}],
+  "on_this_day": [Item],
+  "birthdays": [{"id": 3, "name": "Paul", "turns": 7, "items": [Item]}]
+}
+```
+
+`on_this_day` holds earlier years' pictures of today's month and day;
+`birthdays` the named people whose birthday is today (`turns` is `null`
+when the year is unknown).
+
+### `GET /months?who&kind`
+
+`{"months": [{"month": "2024-07", "items": 31}]}`, newest first: what the
+timeline holds, for a date scrubber.
+
+### `GET /recent`
+
+`{"groups": [{"day": "2026-12-04", "items": [Item]}]}`: what the last scans
+brought in, by the day it was indexed, newest first.
+
+### `GET /days?who&day` or `?from&to` or `?md`
+
+`{"items": [Item, ...]}`: one day (`day=YYYY-MM-DD`), a run of days (`from`,
+`to`; a trip or an event) or one day in every year (`md=MM-DD`). `400` for
+anything else.
+
+### `GET /trips`
+
+`{"trips": [{"from": "2024-07-01", "to": "2024-07-14", "places": ["..."], "items": 320, "cover": "thumb/4711?h=..."}]}`,
+runs of days away from home, newest first. A trip's pictures come from
+`/days?from&to`.
+
+### `GET /events`
+
+`{"events": [{"from": "2024-07-06T10:00:00", "to": "2024-07-06T13:20:00", "place": "...", "items": 40, "cover": "thumb/...", "people": ["Paul"]}]}`,
+newest first. Its pictures come from `/days` with the event's days.
+
+### `GET /countries`
+
+`{"countries": [{"code": "DE", "name": "Germany", "items": 900, "days": 120, "cover": "thumb/..."}]}`,
+by the nearest town of each picture with a position, most pictures first;
+empty without offline place names.
+
+### The map
+
+The web map's clusters (`GET /map/clusters?z&bbox&who&kind&from&to&country`)
+and its tiles (`GET /map/tiles.pmtiles`, with byte ranges) take the app's
+token like the media paths.
 
 ## Finding the server (REQ-NET-001)
 

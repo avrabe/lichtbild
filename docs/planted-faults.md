@@ -234,6 +234,11 @@ at nice 0.
 | F226 | REQ-AUTH-004 | an app token works as the browser's session, and the other way round | `an_app_token_is_no_browser_session_and_a_browser_session_no_app_token` |
 | F227 | REQ-AUTH-004 | after a restart, a stored app token works as a browser session | `an_app_token_is_no_browser_session_and_a_browser_session_no_app_token` |
 | F228 | REQ-AUTH-004 | the app nonce leaves out the server address, so a code relayed through a spoofed announcement signs in | `the_app_signs_in_and_sees_what_the_person_sees` |
+| F229 | REQ-API-001 | the app hides an item of a library the person may not see | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F230 | REQ-API-001 | the app puts an item of another library into an album | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F231 | REQ-API-001 | a bulk hide or favourite through the app reaches another library's items | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F232 | REQ-API-001 | the app's days query accepts any range, including none | `the_app_gets_the_memories_and_days_the_person_sees` |
+| F233 | REQ-API-001 | the app changes or deletes someone else's album | `the_app_hides_favours_and_keeps_albums_for_the_person` |
 | F182 | REQ-FACE-005 | hidden faces are still listed with the photo | `strangers_and_people_can_be_hidden_and_shown_again` |
 | F183 | REQ-FACE-005 | a hidden person is still suggested by name | `strangers_and_people_can_be_hidden_and_shown_again` |
 | F106 | REQ-SEE-001 | a whole-picture texture is kept as a thing | `whole_picture_boxes_need_a_sure_find` |

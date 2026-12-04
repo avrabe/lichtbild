@@ -895,28 +895,33 @@ pub fn scope(viewer: &Viewer, who: &str) -> Option<Vec<String>> {
 }
 
 /// The home page's cards, its "on this day" pictures and today's birthdays.
-type Home = (Vec<Card>, Vec<(u64, index::Record)>, Vec<Birthday>);
+pub type Home = (Vec<Card>, Vec<(u64, index::Record)>, Vec<Birthday>);
 
 /// A person whose birthday is today, with some of their photos (REQ-FACE-007).
-struct Birthday {
-    id: u64,
-    name: String,
+pub struct Birthday {
+    pub id: u64,
+    pub name: String,
     /// The age they turn, when the year is known.
-    turns: Option<i32>,
-    photos: Vec<index::Item>,
+    pub turns: Option<i32>,
+    pub photos: Vec<index::Item>,
 }
 
 /// One card on the home page: a library (or the merged view), its newest
 /// pictures, how many it holds and which years.
-struct Card {
-    who: String,
-    title: String,
-    count: u64,
-    years: Option<(String, String)>,
-    latest: Vec<index::Item>,
+pub struct Card {
+    pub who: String,
+    pub title: String,
+    pub count: u64,
+    pub years: Option<(String, String)>,
+    pub latest: Vec<index::Item>,
 }
 
-async fn home(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+/// What the home page shows `viewer`: a card per library, "on this day"
+/// and today's birthdays (REQ-WEB-001, REQ-FACE-007). The app's home
+/// (REQ-API-001) shows the same.
+pub async fn home_data(st: &AppState, viewer: &Viewer) -> anyhow::Result<Home> {
+    let st = st.clone();
+    let viewer = viewer.clone();
     let idx = st.index.clone();
     let dups = st.dups.clone();
     let me = person(&viewer);
@@ -938,7 +943,7 @@ async fn home(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) 
     .is_some();
     let md = md_today.clone();
     let also = (md_today == "02-28" && !leap).then(|| "02-29".to_string());
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Home> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Home> {
         let counts = idx.counts()?;
         let hidden = idx.hidden(&me)?;
         let mut scopes: Vec<(String, String, Vec<String>)> = labels
@@ -1020,10 +1025,13 @@ async fn home(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) 
         }
         Ok((cards, otd, birthdays))
     })
-    .await;
-    let (cards, otd, birthdays) = match res {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+async fn home(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let md_today = chrono::Local::now().format("%m-%d").to_string();
+    let (cards, otd, birthdays) = match home_data(&st, &viewer).await {
+        Ok(x) => x,
         Err(e) => return internal(e),
     };
     let thumb = |id: u64, hash: &str| {
@@ -3364,7 +3372,7 @@ fn set_count(total: usize) -> String {
 
 /// An album name as given: trimmed, spaces folded, at most 80 characters;
 /// None when nothing is left.
-fn album_name(s: &str) -> Option<String> {
+pub(crate) fn album_name(s: &str) -> Option<String> {
     let n: String = s
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -3377,7 +3385,11 @@ fn album_name(s: &str) -> Option<String> {
 
 /// The album if it is this person's own (REQ-WEB-017); anyone else's
 /// album does not exist for them.
-fn own_album(idx: &index::Index, id: u64, me: &str) -> anyhow::Result<Option<index::Album>> {
+pub(crate) fn own_album(
+    idx: &index::Index,
+    id: u64,
+    me: &str,
+) -> anyhow::Result<Option<index::Album>> {
     Ok(idx.album(id)?.filter(|a| a.owner == me))
 }
 
@@ -3396,7 +3408,7 @@ pub fn default_who(viewer: &Viewer) -> String {
     }
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -3906,26 +3918,33 @@ async fn favourites_page(
 const RECENT_MAX: usize = 500;
 
 /// The day a file was first indexed, from seconds since 1970 (UTC).
-fn added_day(secs: u64) -> Option<String> {
+pub fn added_day(secs: u64) -> Option<String> {
     let t = chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)?;
     (secs > 0).then(|| t.format("%Y-%m-%dT00:00").to_string())
 }
 
 /// GET /recent: what the last scans brought in, newest first, in groups
 /// by the day they were indexed (REQ-WEB-029); nothing hidden, one copy.
-async fn recent_page(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+/// What the last scans brought in for `viewer`, newest first, with the
+/// time each was indexed (REQ-WEB-029); nothing hidden, one copy.
+pub async fn recent_data(
+    st: &AppState,
+    viewer: &Viewer,
+) -> anyhow::Result<Vec<(index::Item, u64)>> {
+    let st = st.clone();
+    let viewer = viewer.clone();
     let who = if viewer.labels.len() == 1 {
         viewer.labels[0].clone()
     } else {
         "all".to_string()
     };
     let Some(labels) = scope(&viewer, &who) else {
-        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
+        return Ok(Vec::new());
     };
     let idx = st.index.clone();
     let dups = st.dups.clone();
     let me = person(&viewer);
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(index::Item, u64)>> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(index::Item, u64)>> {
         let hidden = idx.hidden(&me)?;
         let favs = idx.favs(&me)?;
         let mut items = idx.recent(&labels, RECENT_MAX, |id, _| {
@@ -3937,10 +3956,17 @@ async fn recent_page(State(st): State<AppState>, Extension(viewer): Extension<Vi
         }
         Ok(items)
     })
-    .await;
-    let items = match res {
-        Ok(Ok(i)) => i,
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+async fn recent_page(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let who = if viewer.labels.len() == 1 {
+        viewer.labels[0].clone()
+    } else {
+        "all".to_string()
+    };
+    let items = match recent_data(&st, &viewer).await {
+        Ok(i) => i,
         Err(e) => return internal(e),
     };
     let mut body = String::from("<div class=\"thead\"><h1>Recently added</h1></div>");
@@ -4938,9 +4964,9 @@ pub(crate) fn trips_of(
 
 /// An event with what its tile shows: the cover's hash and who is in it.
 pub(crate) struct EventTile {
-    ev: crate::events::Event,
-    hash: String,
-    people: Vec<String>,
+    pub ev: crate::events::Event,
+    pub hash: String,
+    pub people: Vec<String>,
 }
 
 /// The viewer's events (REQ-TRIP-002) between two days (inclusive) or all,
@@ -5159,13 +5185,13 @@ async fn trips_page(State(st): State<AppState>, Extension(viewer): Extension<Vie
 }
 
 /// One country the viewer's pictures were taken in (REQ-MAP-003).
-struct Country {
-    code: String,
-    name: String,
-    items: usize,
-    days: std::collections::BTreeSet<String>,
+pub(crate) struct Country {
+    pub code: String,
+    pub name: String,
+    pub items: usize,
+    pub days: std::collections::BTreeSet<String>,
     /// The newest picture: (taken, id, hash).
-    cover: (String, u64, String),
+    pub cover: (String, u64, String),
 }
 
 /// A flag from a two-letter ISO code (regional indicator symbols); any
@@ -5183,14 +5209,15 @@ fn flag(code: &str) -> String {
 /// the nearest town of each position (recorded, set by hand or
 /// estimated), as the timeline shows them: one copy each, nothing hidden,
 /// only the viewer's libraries. A country opens the map on its pictures.
-async fn countries_page(
-    State(st): State<AppState>,
-    Extension(viewer): Extension<Viewer>,
-) -> Response {
-    let Some(places) = st.places.clone() else {
-        let body = "<h1>Countries</h1><p class=\"dim\">Countries come from the offline place names, and none are configured.</p>";
-        return page_for(&st, "lichtbild countries", body).into_response();
-    };
+/// The countries of `viewer`'s pictures with a position, by the nearest
+/// town, most pictures first; empty without offline place names.
+pub(crate) async fn countries_data(
+    st: &AppState,
+    viewer: &Viewer,
+    places: std::sync::Arc<crate::places::Places>,
+) -> anyhow::Result<Vec<Country>> {
+    let st = st.clone();
+    let viewer = viewer.clone();
     let (idx, dups, labels, me) = (
         st.index.clone(),
         st.dups.clone(),
@@ -5198,7 +5225,7 @@ async fn countries_page(
         person(&viewer),
     );
     let pc = st.positions.clone();
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Country>> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Country>> {
         let hidden = idx.hidden(&me)?;
         let pos = pc.get(&idx)?;
         let mut by: HashMap<String, Country> = HashMap::new();
@@ -5228,10 +5255,19 @@ async fn countries_page(
         out.sort_by(|a, b| b.items.cmp(&a.items).then(a.name.cmp(&b.name)));
         Ok(out)
     })
-    .await;
-    let countries = match res {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+async fn countries_page(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+) -> Response {
+    let Some(places) = st.places.clone() else {
+        let body = "<h1>Countries</h1><p class=\"dim\">Countries come from the offline place names, and none are configured.</p>";
+        return page_for(&st, "lichtbild countries", body).into_response();
+    };
+    let countries = match countries_data(&st, &viewer, places).await {
+        Ok(c) => c,
         Err(e) => return internal(e),
     };
     let mut body = format!(
@@ -5592,14 +5628,14 @@ pub fn embedded_assets() -> [(&'static str, &'static str); 5] {
 #[derive(Deserialize, Default, Clone)]
 pub struct DaysQuery {
     /// First and last day, YYYY-MM-DD (both included).
-    from: Option<String>,
-    to: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
     /// One day of the year in every year, MM-DD.
-    md: Option<String>,
+    pub md: Option<String>,
     /// A heading for the page (a trip's places).
-    title: Option<String>,
+    pub title: Option<String>,
     /// One day, YYYY-MM-DD, from the date picker: the same as from=to=day.
-    day: Option<String>,
+    pub day: Option<String>,
 }
 
 pub(crate) fn is_day(s: &str) -> bool {
@@ -5635,7 +5671,7 @@ impl DaysQuery {
         }
     }
 
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         match (&self.md, &self.from, &self.to) {
             (Some(md), _, _) => is_month_day(md),
             (None, Some(f), Some(t)) => is_day(f) && is_day(t) && f <= t,
@@ -5679,7 +5715,7 @@ impl DaysQuery {
 
 /// The pictures of a day range the viewer may see, one copy each, nothing
 /// hidden, newest first.
-fn day_items(
+pub(crate) fn day_items(
     idx: &index::Index,
     dups: &crate::dups::Dups,
     labels: &[String],
@@ -6578,6 +6614,15 @@ async fn person_page(
 
 /// The people the viewer has a photo of (not hidden): the only names that
 /// exist for them (REQ-FACE-003).
+/// The people `viewer` has photos of (for the API).
+pub(crate) fn seen_people_pub(
+    idx: &index::Index,
+    people: &crate::people::People,
+    viewer: &Viewer,
+) -> anyhow::Result<std::collections::HashSet<u64>> {
+    seen_people(idx, people, viewer).map(|s| s.into_iter().collect())
+}
+
 fn seen_people(
     idx: &index::Index,
     people: &crate::people::People,

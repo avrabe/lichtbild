@@ -3352,6 +3352,262 @@ async fn the_app_signs_in_and_sees_what_the_person_sees() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
 
+// rivet: verifies REQ-API-001
+#[tokio::test]
+async fn the_app_gets_the_memories_and_days_the_person_sees() {
+    let e = env("http://localhost").await;
+    let token = json(&app_login(&e, APP_SALT).await)["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tl = json(&api(&e, "GET", "/api/v1/timeline", Some(&token)).await);
+    let ids: std::collections::BTreeSet<u64> = tl["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["id"].as_u64().unwrap())
+        .collect();
+    assert!(!ids.is_empty());
+    let only_p1 = |v: &serde_json::Value, what: &str| {
+        let s = v.to_string();
+        assert!(!s.contains("\"library\":\"p2\""), "{what} shows p2: {s}");
+    };
+
+    let home = json(&api(&e, "GET", "/api/v1/home", Some(&token)).await);
+    assert_eq!(home["libraries"][0]["who"], "p1", "{home}");
+    assert_eq!(home["libraries"].as_array().unwrap().len(), 1);
+    assert!(home["on_this_day"].is_array() && home["birthdays"].is_array());
+    only_p1(&home, "home");
+
+    // The months add up to the timeline.
+    let months = json(&api(&e, "GET", "/api/v1/months", Some(&token)).await);
+    let total: u64 = months["months"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["items"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total as usize, ids.len(), "{months}");
+
+    // Recently added holds the same items, grouped by the day they came.
+    let recent = json(&api(&e, "GET", "/api/v1/recent", Some(&token)).await);
+    let got: std::collections::BTreeSet<u64> = recent["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["items"].as_array().unwrap().clone())
+        .map(|it| it["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(got, ids, "{recent}");
+
+    // One day: exactly the timeline's items of that day.
+    let first = &tl["items"][0];
+    let day = &first["taken"].as_str().unwrap()[..10];
+    let want: std::collections::BTreeSet<u64> = tl["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|it| it["taken"].as_str().unwrap().starts_with(day))
+        .map(|it| it["id"].as_u64().unwrap())
+        .collect();
+    let d = json(&api(&e, "GET", &format!("/api/v1/days?day={day}"), Some(&token)).await);
+    let got: std::collections::BTreeSet<u64> = d["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(got, want, "{d}");
+    let md = &day[5..];
+    let r = api(&e, "GET", &format!("/api/v1/days?md={md}"), Some(&token)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    only_p1(&json(&r), "days md");
+    for bad in [
+        "/api/v1/days",
+        "/api/v1/days?day=yesterday",
+        "/api/v1/days?from=2024-02-01&to=2024-01-01",
+    ] {
+        assert_eq!(
+            api(&e, "GET", bad, Some(&token)).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let r = api(
+        &e,
+        "GET",
+        &format!("/api/v1/days?who=p2&day={day}"),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    for (uri, key) in [
+        ("/api/v1/trips", "trips"),
+        ("/api/v1/events", "events"),
+        ("/api/v1/countries", "countries"),
+    ] {
+        let r = api(&e, "GET", uri, Some(&token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+        assert!(json(&r)[key].is_array(), "{uri}: {}", r.body);
+        assert_eq!(
+            api(&e, "GET", uri, None).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+async fn api_json(e: &Env, method: &str, uri: &str, token: &str, body: &str) -> Resp {
+    let auth = format!("Bearer {token}");
+    req_with_body(
+        &e.app,
+        method,
+        uri,
+        None,
+        body,
+        &[
+            ("authorization", auth.as_str()),
+            ("content-type", "application/json"),
+        ],
+    )
+    .await
+}
+
+fn ids_of(v: &serde_json::Value) -> Vec<u64> {
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["id"].as_u64().unwrap())
+        .collect()
+}
+
+// rivet: verifies REQ-API-001
+#[tokio::test]
+async fn the_app_hides_favours_and_keeps_albums_for_the_person() {
+    let e = env("http://localhost").await;
+    let token = json(&app_login(&e, APP_SALT).await)["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t = token.as_str();
+    let tl = ids_of(&json(&api(&e, "GET", "/api/v1/timeline", Some(t)).await));
+    assert!(tl.len() >= 2);
+    let (a, b) = (tl[0], tl[1]);
+    let p2 = e
+        .idx
+        .all()
+        .unwrap()
+        .iter()
+        .find(|(_, r)| r.label == "p2")
+        .unwrap()
+        .0;
+
+    // Hiding takes it out of the timeline, for this person; showing again
+    // brings it back.
+    let r = api(&e, "PUT", &format!("/api/v1/items/{a}/hidden"), Some(t)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(!ids_of(&json(&api(&e, "GET", "/api/v1/timeline", Some(t)).await)).contains(&a));
+    assert_eq!(
+        ids_of(&json(&api(&e, "GET", "/api/v1/hidden", Some(t)).await)),
+        vec![a]
+    );
+    let r = api(&e, "DELETE", &format!("/api/v1/items/{a}/hidden"), Some(t)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(ids_of(&json(&api(&e, "GET", "/api/v1/timeline", Some(t)).await)).contains(&a));
+    let r = api(&e, "PUT", &format!("/api/v1/items/{p2}/hidden"), Some(t)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Several at once; items of another library are left alone.
+    let body = format!(r#"{{"ids":[{a},{b},{p2}],"hidden":true}}"#);
+    let r = api_json(&e, "POST", "/api/v1/items/hidden", t, &body).await;
+    assert_eq!(json(&r)["changed"], 2, "{}", r.body);
+    assert_eq!(e.idx.hidden("p1").unwrap().len(), 2);
+    let body = format!(r#"{{"ids":[{a},{b}],"hidden":false}}"#);
+    api_json(&e, "POST", "/api/v1/items/hidden", t, &body).await;
+    assert!(e.idx.hidden("p1").unwrap().is_empty());
+    let body = format!(r#"{{"ids":[{a},{b},{p2}],"fav":true}}"#);
+    let r = api_json(&e, "POST", "/api/v1/items/fav", t, &body).await;
+    assert_eq!(json(&r)["changed"], 2);
+    assert_eq!(e.idx.favs("p1").unwrap().len(), 2);
+    let r = api_json(&e, "POST", "/api/v1/items/fav", t, "{\"ids\":\"x\"}").await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    // Albums: create with items, add, remove, rename, share, delete.
+    let body = format!(r#"{{"name":"Summer","ids":[{a},{p2}]}}"#);
+    let r = api_json(&e, "POST", "/api/v1/albums", t, &body).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let al = json(&r)["id"].as_u64().unwrap();
+    let uri = format!("/api/v1/albums/{al}/items");
+    let items = || async { ids_of(&json(&api(&e, "GET", &uri, Some(t)).await)) };
+    assert_eq!(items().await, vec![a]);
+    // Not even stored: another library's item never enters the album.
+    assert!(!e.idx.album_items(al).unwrap().contains(&p2));
+    let r = api_json(
+        &e,
+        "POST",
+        &format!("/api/v1/albums/{al}/items"),
+        t,
+        &format!(r#"{{"ids":[{b}]}}"#),
+    )
+    .await;
+    assert_eq!(json(&r)["changed"], 1);
+    assert_eq!(items().await.len(), 2);
+    let r = api_json(
+        &e,
+        "POST",
+        &format!("/api/v1/albums/{al}/remove"),
+        t,
+        &format!(r#"{{"ids":[{a}]}}"#),
+    )
+    .await;
+    assert_eq!(json(&r)["changed"], 1);
+    assert_eq!(items().await, vec![b]);
+    let r = api_json(
+        &e,
+        "PATCH",
+        &format!("/api/v1/albums/{al}"),
+        t,
+        r#"{"name":"Winter","shared":true}"#,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    let list = json(&api(&e, "GET", "/api/v1/albums", Some(t)).await);
+    assert_eq!(list["albums"][0]["name"], "Winter");
+    assert_eq!(list["albums"][0]["shared"], true);
+    let r = api_json(
+        &e,
+        "PATCH",
+        &format!("/api/v1/albums/{al}"),
+        t,
+        r#"{"name":"  "}"#,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // Someone else's album does not exist for changing.
+    let other = e.idx.create_album("p2", "Theirs", 1).unwrap();
+    let r = api(&e, "DELETE", &format!("/api/v1/albums/{other}"), Some(t)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let r = api(&e, "DELETE", &format!("/api/v1/albums/{al}"), Some(t)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(
+        json(&api(&e, "GET", "/api/v1/albums", Some(t)).await)["albums"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // The pictures stay.
+    assert!(ids_of(&json(&api(&e, "GET", "/api/v1/timeline", Some(t)).await)).contains(&b));
+
+    // The details of an item answer with every panel, even when empty.
+    let d = json(&api(&e, "GET", &format!("/api/v1/items/{a}"), Some(t)).await);
+    for k in ["camera", "things", "text", "transcript", "faces"] {
+        assert!(d[k].is_array(), "{k}: {d}");
+    }
+    assert!(d["copies"].as_u64().unwrap() >= 1);
+    assert!(d["date_source"].is_string());
+}
+
 // rivet: verifies REQ-AUTH-004
 #[tokio::test]
 async fn an_app_login_for_a_stranger_or_another_client_gets_no_token() {

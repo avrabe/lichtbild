@@ -46,8 +46,24 @@ pub fn router() -> Router<AppState> {
         .route("/search", get(search))
         .route("/people", get(people))
         .route("/people/{id}/items", get(person_items))
-        .route("/albums", get(albums))
-        .route("/albums/{id}/items", get(album_items))
+        .route("/albums", get(albums).post(album_new))
+        .route("/albums/{id}/items", get(album_items).post(album_add))
+        .route("/home", get(home))
+        .route("/months", get(months))
+        .route("/recent", get(recent))
+        .route("/days", get(days))
+        .route("/trips", get(trips))
+        .route("/events", get(events))
+        .route("/countries", get(countries))
+        .route("/items/{id}/hidden", put(hide_on).delete(hide_off))
+        .route("/items/fav", axum::routing::post(fav_many))
+        .route("/items/hidden", axum::routing::post(hide_many))
+        .route("/hidden", get(hidden))
+        .route(
+            "/albums/{id}",
+            axum::routing::patch(album_change).delete(album_delete),
+        )
+        .route("/albums/{id}/remove", axum::routing::post(album_remove))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "no such route") })
 }
 
@@ -291,7 +307,22 @@ async fn timeline(
     }
 }
 
-/// GET /api/v1/items/{id}
+/// What the viewer's details panel shows about one item, besides the item.
+#[derive(Default)]
+struct Details {
+    taken_offset: Option<String>,
+    date_source: String,
+    exif: Vec<(&'static str, String)>,
+    things: Vec<(String, usize)>,
+    text: Vec<String>,
+    transcript: Vec<(f32, f32, String)>,
+    faces: Vec<serde_json::Value>,
+    copies: usize,
+}
+
+/// GET /api/v1/items/{id}: the item with what the web viewer's panels
+/// show: when and where, camera details, people, things, read text and
+/// what was said.
 async fn item(
     State(st): State<AppState>,
     Extension(viewer): Extension<Viewer>,
@@ -300,29 +331,87 @@ async fn item(
     let idx = st.index.clone();
     let me = person(&viewer);
     let v2 = viewer.clone();
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<index::Item>> {
-        let Some(rec) = idx.locate(id)?.filter(|r| v2.may_see(&r.label)) else {
-            return Ok(None);
-        };
-        let favs = idx.favs(&me)?;
-        Ok(Some(index::Item {
-            id,
-            label: rec.label.clone(),
-            taken_local: rec.taken_local.clone(),
-            date_source: rec.date_source.clone(),
-            thumb_ok: rec.thumb == "ok",
-            hash: rec.hash.clone(),
-            width: rec.width,
-            height: rec.height,
-            video_ms: rec.video.as_ref().map(|v| v.duration_ms),
-            copies: 1,
-            fav: favs.contains(&id),
-            live: rec.live.is_some(),
-        }))
-    })
-    .await;
-    let it = match res {
-        Ok(Ok(Some(it))) => it,
+    let (roots, max_file_bytes) = (st.roots.clone(), st.max_file_bytes);
+    let (dups, people, vision) = (st.dups.clone(), st.people.clone(), st.vision_on);
+    let res =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(index::Item, Details)>> {
+            let Some(rec) = idx.locate(id)?.filter(|r| v2.may_see(&r.label)) else {
+                return Ok(None);
+            };
+            let favs = idx.favs(&me)?;
+            let mut d = Details {
+                taken_offset: rec.taken_offset.clone(),
+                date_source: rec.date_source.clone(),
+                copies: dups.copies(id, &v2.labels).len().max(1),
+                ..Default::default()
+            };
+            if rec.video.is_none() {
+                d.exif = roots
+                    .get(&rec.label)
+                    .and_then(|root| {
+                        crate::source::read_limited(
+                            root,
+                            &index::rel_from_bytes(&rec.rel),
+                            max_file_bytes,
+                        )
+                        .ok()
+                    })
+                    .map(|b| crate::media::exif_details(&b))
+                    .unwrap_or_default();
+                if let (Some(raw), Ok(fixes)) =
+                    (idx.raw_text(&rec.hash)?, idx.text_fixes(&rec.hash))
+                {
+                    let t = crate::fixes::apply_text(raw, &fixes);
+                    d.text = t.lines.into_iter().map(|l| l.text).collect();
+                }
+                if vision {
+                    let fixes = idx.fixes()?;
+                    let objects = fixes.apply(&rec.hash, idx.raw_objects(&rec.hash)?);
+                    for o in &objects {
+                        let (_, one, _) = fixes.names(o.kind).unwrap_or(("?", "?", "?"));
+                        match d.things.iter_mut().find(|(n, _)| n == one) {
+                            Some((_, c)) => *c += 1,
+                            None => d.things.push((one.to_string(), 1)),
+                        }
+                    }
+                }
+                if !people.is_empty() {
+                    let all = idx.people()?;
+                    let seen = web::seen_people_pub(&idx, &people, &v2)?;
+                    for f in people.in_photo(&rec.hash) {
+                        let person = match f.who {
+                            crate::people::Who::Person(p) => {
+                                all.iter().find(|(i, _)| *i == p).map(|(i, pp)| (*i, pp))
+                            }
+                            _ => None,
+                        };
+                        // Hidden people's faces are not listed (REQ-FACE-005).
+                        if person.is_some_and(|(_, pp)| pp.hidden) {
+                            continue;
+                        }
+                        let named =
+                            person.filter(|(i, pp)| !pp.name.is_empty() && seen.contains(i));
+                        d.faces.push(json!({
+                            "face": format!("face/{id}/{}", f.key.1),
+                            "key": f.key.1,
+                            "person": named.map(|(i, _)| i),
+                            "name": named.map(|(_, pp)| pp.name.clone()),
+                            "confirmed": f.named,
+                        }));
+                    }
+                }
+            } else if let Some(t) = idx.transcript(&rec.hash)?.filter(|t| t.state == "ok") {
+                d.transcript = t
+                    .pieces
+                    .into_iter()
+                    .map(|p| (p.start, p.end, p.text))
+                    .collect();
+            }
+            Ok(Some((record_item(id, &rec, &favs), d)))
+        })
+        .await;
+    let (it, d) = match res {
+        Ok(Ok(Some(x))) => x,
         Ok(Ok(None)) => return error(StatusCode::NOT_FOUND, "no such item"),
         Ok(Err(e)) => return failed(e),
         Err(e) => return failed(e),
@@ -348,6 +437,14 @@ async fn item(
         "lat": pos.as_ref().map(|p| p.lat),
         "lon": pos.as_ref().map(|p| p.lon),
         "estimated_place": estimated,
+        "taken_offset": d.taken_offset,
+        "date_source": d.date_source,
+        "camera": d.exif.iter().map(|(k, v)| json!({ "label": k, "value": v })).collect::<Vec<_>>(),
+        "things": d.things.iter().map(|(n, c)| json!({ "name": n, "count": c })).collect::<Vec<_>>(),
+        "text": d.text,
+        "transcript": d.transcript.iter().map(|(a, b, t)| json!({ "start": a, "end": b, "text": t })).collect::<Vec<_>>(),
+        "faces": d.faces,
+        "copies": d.copies,
     }))
 }
 
@@ -444,20 +541,7 @@ async fn search(
                 Ok(f) => f,
                 Err(e) => return failed(e),
             };
-            let to_item = |id: u64, r: &index::Record| index::Item {
-                id,
-                label: r.label.clone(),
-                taken_local: r.taken_local.clone(),
-                date_source: r.date_source.clone(),
-                thumb_ok: r.thumb == "ok",
-                hash: r.hash.clone(),
-                width: r.width,
-                height: r.height,
-                video_ms: r.video.as_ref().map(|v| v.duration_ms),
-                copies: 1,
-                fav: favs.contains(&id),
-                live: r.live.is_some(),
-            };
+            let to_item = |id: u64, r: &index::Record| record_item(id, r, &favs);
             (
                 hits.iter().map(|(h, r)| to_item(h.id, r)).collect(),
                 looks.iter().map(|(id, r)| to_item(*id, r)).collect(),
@@ -469,6 +553,24 @@ async fn search(
         (Err(e), _) | (_, Err(e)) => return failed(e),
     };
     ok(json!({ "items": items, "looks": looks }))
+}
+
+/// An item for a record, as the timeline would list it.
+fn record_item(id: u64, r: &index::Record, favs: &std::collections::HashSet<u64>) -> index::Item {
+    index::Item {
+        id,
+        label: r.label.clone(),
+        taken_local: r.taken_local.clone(),
+        date_source: r.date_source.clone(),
+        thumb_ok: r.thumb == "ok",
+        hash: r.hash.clone(),
+        width: r.width,
+        height: r.height,
+        video_ms: r.video.as_ref().map(|v| v.duration_ms),
+        copies: 1,
+        fav: favs.contains(&id),
+        live: r.live.is_some(),
+    }
 }
 
 async fn fav_set(st: &AppState, viewer: &Viewer) -> anyhow::Result<std::collections::HashSet<u64>> {
@@ -566,6 +668,625 @@ async fn album_items(
         Ok(Some((_, items, _))) => items_answer(&st, items).await,
         Ok(None) => error(StatusCode::NOT_FOUND, "no such album"),
         Err(e) => failed(e),
+    }
+}
+
+/// A thumbnail path for an item and its hash.
+fn thumb_path(id: u64, hash: &str) -> String {
+    format!("thumb/{id}?h={hash}")
+}
+
+/// GET /api/v1/home: a card per library, "on this day" in earlier years
+/// and today's birthdays, as on the web's home page.
+async fn home(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let (cards, otd, birthdays) = match web::home_data(&st, &viewer).await {
+        Ok(x) => x,
+        Err(e) => return failed(e),
+    };
+    let favs = match fav_set(&st, &viewer).await {
+        Ok(f) => f,
+        Err(e) => return failed(e),
+    };
+    let mut libraries = Vec::new();
+    for c in cards {
+        let latest = match api_items(&st, c.latest).await {
+            Ok(v) => v,
+            Err(e) => return failed(e),
+        };
+        libraries.push(json!({
+            "who": c.who,
+            "title": c.title,
+            "count": c.count,
+            "years": c.years.map(|(a, b)| [a, b]),
+            "latest": latest,
+        }));
+    }
+    let otd: Vec<index::Item> = otd
+        .iter()
+        .map(|(id, r)| record_item(*id, r, &favs))
+        .collect();
+    let on_this_day = match api_items(&st, otd).await {
+        Ok(v) => v,
+        Err(e) => return failed(e),
+    };
+    let mut bdays = Vec::new();
+    for b in birthdays {
+        let items = match api_items(&st, b.photos).await {
+            Ok(v) => v,
+            Err(e) => return failed(e),
+        };
+        bdays.push(json!({ "id": b.id, "name": b.name, "turns": b.turns, "items": items }));
+    }
+    ok(json!({ "libraries": libraries, "on_this_day": on_this_day, "birthdays": bdays }))
+}
+
+#[derive(Deserialize)]
+struct MonthsQuery {
+    who: Option<String>,
+    kind: Option<String>,
+}
+
+fn parse_kind(k: Option<&str>) -> Result<Option<bool>, Box<Response>> {
+    match k {
+        None | Some("") => Ok(None),
+        Some("photo") => Ok(Some(false)),
+        Some("video") => Ok(Some(true)),
+        Some(_) => Err(Box::new(error(
+            StatusCode::BAD_REQUEST,
+            "kind: photo or video",
+        ))),
+    }
+}
+
+/// GET /api/v1/months: every month of the timeline with how many items it
+/// holds, newest first, for the app's date scrubber.
+async fn months(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    Query(q): Query<MonthsQuery>,
+) -> Response {
+    let who = q.who.unwrap_or_else(|| web::default_who(&viewer));
+    let Some(labels) = scope(&viewer, &who) else {
+        return error(StatusCode::NOT_FOUND, "no such library");
+    };
+    let kind = match parse_kind(q.kind.as_deref()) {
+        Ok(k) => k,
+        Err(r) => return *r,
+    };
+    match web::timeline_data(&st, &person(&viewer), labels, None, kind, 0, true).await {
+        Ok((_, months)) => {
+            let m: Vec<serde_json::Value> = months
+                .into_iter()
+                .map(|(month, n)| json!({ "month": month, "items": n }))
+                .collect();
+            ok(json!({ "months": m }))
+        }
+        Err(e) => failed(e),
+    }
+}
+
+/// GET /api/v1/recent: what the last scans brought in, in groups by the
+/// day it was indexed, newest first.
+async fn recent(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let items = match web::recent_data(&st, &viewer).await {
+        Ok(i) => i,
+        Err(e) => return failed(e),
+    };
+    let mut groups: Vec<(Option<String>, Vec<index::Item>)> = Vec::new();
+    for (it, added) in items {
+        let day = web::added_day(added).and_then(|d| d.get(..10).map(str::to_string));
+        match groups.last_mut() {
+            Some((d, g)) if *d == day => g.push(it),
+            _ => groups.push((day, vec![it])),
+        }
+    }
+    let mut out = Vec::new();
+    for (day, mut g) in groups {
+        g.sort_by(|a, b| (&b.taken_local, b.id).cmp(&(&a.taken_local, a.id)));
+        match api_items(&st, g).await {
+            Ok(items) => out.push(json!({ "day": day, "items": items })),
+            Err(e) => return failed(e),
+        }
+    }
+    ok(json!({ "groups": out }))
+}
+
+#[derive(Deserialize)]
+struct DaysApiQuery {
+    who: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    md: Option<String>,
+    day: Option<String>,
+}
+
+/// GET /api/v1/days: the items of one day (`day`), a run of days (`from`,
+/// `to`: a trip or an event) or one day in every year (`md`, MM-DD).
+async fn days(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    Query(q): Query<DaysApiQuery>,
+) -> Response {
+    let who = q.who.unwrap_or_else(|| web::default_who(&viewer));
+    let Some(labels) = scope(&viewer, &who) else {
+        return error(StatusCode::NOT_FOUND, "no such library");
+    };
+    let dq = match q.day {
+        Some(d) => web::DaysQuery {
+            from: Some(d.clone()),
+            to: Some(d),
+            ..Default::default()
+        },
+        None => web::DaysQuery {
+            from: q.from,
+            to: q.to,
+            md: q.md,
+            ..Default::default()
+        },
+    };
+    if !dq.valid() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "days: day=YYYY-MM-DD, from= and to=, or md=MM-DD",
+        );
+    }
+    let (idx, dups, me) = (st.index.clone(), st.dups.clone(), person(&viewer));
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<index::Item>> {
+        let hidden = idx.hidden(&me)?;
+        let favs = idx.favs(&me)?;
+        let mut items = web::day_items(&idx, &dups, &labels, &hidden, &dq, false)?;
+        for it in &mut items {
+            it.copies = dups.shown(it.id, &labels, &hidden).copies;
+            it.fav = favs.contains(&it.id);
+        }
+        Ok(items)
+    })
+    .await;
+    match res {
+        Ok(Ok(items)) => items_answer(&st, items).await,
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
+    }
+}
+
+/// GET /api/v1/trips: runs of days away from home, newest first.
+async fn trips(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let (idx, dups, labels, me) = (
+        st.index.clone(),
+        st.dups.clone(),
+        viewer.labels.clone(),
+        person(&viewer),
+    );
+    let (pc, places) = (st.positions.clone(), st.places.clone());
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<serde_json::Value>> {
+        let (trips, items) = web::trips_of(&idx, &dups, &labels, &me, &pc, places.as_deref())?;
+        let hashes: std::collections::HashMap<u64, String> =
+            items.into_iter().map(|(id, r)| (id, r.hash)).collect();
+        Ok(trips
+            .into_iter()
+            .map(|t| {
+                json!({
+                    "from": t.start.to_string(),
+                    "to": t.end.to_string(),
+                    "places": t.places,
+                    "items": t.items,
+                    "cover": thumb_path(t.cover, hashes.get(&t.cover).map_or("", |h| h.as_str())),
+                })
+            })
+            .collect())
+    })
+    .await;
+    match res {
+        Ok(Ok(t)) => ok(json!({ "trips": t })),
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
+    }
+}
+
+/// GET /api/v1/events: bursts of pictures at one time and place, newest
+/// first, with up to three named people.
+async fn events(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let (idx, dups, people, v2) = (
+        st.index.clone(),
+        st.dups.clone(),
+        st.people.clone(),
+        viewer.clone(),
+    );
+    let (pc, places) = (st.positions.clone(), st.places.clone());
+    let labels = viewer.labels.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        web::events_of(
+            &idx,
+            &dups,
+            &people,
+            &v2,
+            &pc,
+            places.as_deref(),
+            &labels,
+            None,
+        )
+    })
+    .await;
+    let tiles = match res {
+        Ok(Ok(t)) => t,
+        Ok(Err(e)) => return failed(e),
+        Err(e) => return failed(e),
+    };
+    let events: Vec<serde_json::Value> = tiles
+        .into_iter()
+        .map(|t| {
+            json!({
+                "from": t.ev.start.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                "to": t.ev.end.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                "place": t.ev.place,
+                "items": t.ev.ids.len(),
+                "cover": thumb_path(t.ev.cover, &t.hash),
+                "people": t.people,
+            })
+        })
+        .collect();
+    ok(json!({ "events": events }))
+}
+
+/// GET /api/v1/countries: countries by the nearest town of each picture
+/// with a position, most pictures first.
+async fn countries(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let Some(places) = st.places.clone() else {
+        return ok(json!({ "countries": [] }));
+    };
+    match web::countries_data(&st, &viewer, places).await {
+        Ok(cs) => {
+            let v: Vec<serde_json::Value> = cs
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "code": c.code,
+                        "name": c.name,
+                        "items": c.items,
+                        "days": c.days.len(),
+                        "cover": (c.cover.1 != 0).then(|| thumb_path(c.cover.1, &c.cover.2)),
+                    })
+                })
+                .collect();
+            ok(json!({ "countries": v }))
+        }
+        Err(e) => failed(e),
+    }
+}
+
+/// Items one request changes at most.
+const MANY: usize = 2000;
+
+/// A JSON body of at most 64 KiB, or a 400.
+fn body_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Box<Response>> {
+    if body.len() > 64 * 1024 {
+        return Err(Box::new(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body too large",
+        )));
+    }
+    serde_json::from_slice(body)
+        .map_err(|e| Box::new(error(StatusCode::BAD_REQUEST, &format!("body: {e}"))))
+}
+
+/// Set a per-person mark on the listed items the viewer may see; the
+/// others are left alone. Answers how many changed.
+async fn mark_many(
+    st: &AppState,
+    viewer: &Viewer,
+    mut ids: Vec<u64>,
+    set: impl Fn(&index::Index, &str, u64) -> anyhow::Result<()> + Send + 'static,
+) -> Response {
+    ids.truncate(MANY);
+    let idx = st.index.clone();
+    let me = person(viewer);
+    let v = viewer.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+        let mut n = 0;
+        for id in ids {
+            if idx.locate(id)?.is_some_and(|r| v.may_see(&r.label)) {
+                set(&idx, &me, id)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    })
+    .await;
+    match res {
+        Ok(Ok(n)) => ok(json!({ "changed": n })),
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FavMany {
+    ids: Vec<u64>,
+    fav: bool,
+}
+
+/// POST /api/v1/items/fav `{"ids": [...], "fav": true}`.
+async fn fav_many(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b: FavMany = match body_json(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let on = b.fav;
+    mark_many(&st, &viewer, b.ids, move |idx, me, id| {
+        idx.set_fav(me, id, on)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct HideMany {
+    ids: Vec<u64>,
+    hidden: bool,
+}
+
+/// POST /api/v1/items/hidden `{"ids": [...], "hidden": true}`: hide (or
+/// show again) for this person only (REQ-DUP-002).
+async fn hide_many(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b: HideMany = match body_json(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let on = b.hidden;
+    mark_many(&st, &viewer, b.ids, move |idx, me, id| {
+        idx.set_hidden(me, id, on)
+    })
+    .await
+}
+
+async fn hide_one(st: AppState, viewer: Viewer, id: u64, on: bool) -> Response {
+    let idx = st.index.clone();
+    let me = person(&viewer);
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+        if !idx.locate(id)?.is_some_and(|r| viewer.may_see(&r.label)) {
+            return Ok(false);
+        }
+        idx.set_hidden(&me, id, on)?;
+        Ok(true)
+    })
+    .await;
+    match res {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => error(StatusCode::NOT_FOUND, "no such item"),
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
+    }
+}
+
+/// PUT /api/v1/items/{id}/hidden
+async fn hide_on(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(id): UrlPath<u64>,
+) -> Response {
+    hide_one(st, viewer, id, true).await
+}
+
+/// DELETE /api/v1/items/{id}/hidden
+async fn hide_off(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(id): UrlPath<u64>,
+) -> Response {
+    hide_one(st, viewer, id, false).await
+}
+
+/// GET /api/v1/hidden: what this person hid, newest first.
+async fn hidden(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let idx = st.index.clone();
+    let me = person(&viewer);
+    let labels = viewer.labels.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<index::Item>> {
+        let favs = idx.favs(&me)?;
+        let mut out = Vec::new();
+        for id in idx.hidden(&me)? {
+            if let Some(r) = idx.locate(id)?.filter(|r| labels.contains(&r.label)) {
+                out.push(record_item(id, &r, &favs));
+            }
+        }
+        out.sort_by(|a, b| (&b.taken_local, b.id).cmp(&(&a.taken_local, a.id)));
+        Ok(out)
+    })
+    .await;
+    match res {
+        Ok(Ok(items)) => items_answer(&st, items).await,
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewAlbum {
+    name: String,
+    #[serde(default)]
+    ids: Vec<u64>,
+}
+
+/// Put the listed items the viewer may see into `album`; how many.
+fn add_to_album(
+    idx: &index::Index,
+    viewer: &Viewer,
+    album: u64,
+    ids: &[u64],
+) -> anyhow::Result<usize> {
+    let mut n = 0;
+    for &id in ids.iter().take(MANY) {
+        if idx.locate(id)?.is_some_and(|r| viewer.may_see(&r.label)) {
+            idx.set_in_album(album, id, true)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// POST /api/v1/albums `{"name": "...", "ids": [...]}`: a new album of
+/// this person's, optionally with items. Answers `{"id": ...}`.
+async fn album_new(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b: NewAlbum = match body_json(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let Some(name) = web::album_name(&b.name) else {
+        return error(StatusCode::BAD_REQUEST, "an album needs a name");
+    };
+    let idx = st.index.clone();
+    let me = person(&viewer);
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+        let id = idx.create_album(&me, &name, web::now_secs())?;
+        add_to_album(&idx, &viewer, id, &b.ids)?;
+        Ok(id)
+    })
+    .await;
+    match res {
+        Ok(Ok(id)) => (StatusCode::CREATED, ok(json!({ "id": id }))).into_response(),
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct AlbumChange {
+    name: Option<String>,
+    shared: Option<bool>,
+}
+
+/// Run `f` on the viewer's own album; 404 when it is not theirs.
+async fn own_album_do<T: Send + 'static>(
+    st: &AppState,
+    viewer: &Viewer,
+    album: u64,
+    f: impl FnOnce(&index::Index) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, Response> {
+    let idx = st.index.clone();
+    let me = person(viewer);
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<T>> {
+        if web::own_album(&idx, album, &me)?.is_none() {
+            return Ok(None);
+        }
+        f(&idx).map(Some)
+    })
+    .await;
+    match res {
+        Ok(Ok(Some(v))) => Ok(v),
+        Ok(Ok(None)) => Err(error(StatusCode::NOT_FOUND, "no such album of yours")),
+        Ok(Err(e)) => Err(failed(e)),
+        Err(e) => Err(failed(e)),
+    }
+}
+
+/// PATCH /api/v1/albums/{id} `{"name": "...", "shared": true}`: rename,
+/// share with the household or stop sharing. Only the owner.
+async fn album_change(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(album): UrlPath<u64>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b: AlbumChange = match body_json(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let name = match b.name.as_deref().map(web::album_name) {
+        Some(None) => return error(StatusCode::BAD_REQUEST, "an album needs a name"),
+        Some(Some(n)) => Some(n),
+        None => None,
+    };
+    let shared = b.shared;
+    match own_album_do(&st, &viewer, album, move |idx| {
+        if let Some(n) = name {
+            idx.rename_album(album, &n)?;
+        }
+        if let Some(on) = shared {
+            idx.share_album(album, on)?;
+        }
+        Ok(())
+    })
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(r) => r,
+    }
+}
+
+/// DELETE /api/v1/albums/{id}: the album goes; its pictures stay.
+async fn album_delete(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(album): UrlPath<u64>,
+) -> Response {
+    match own_album_do(&st, &viewer, album, move |idx| idx.delete_album(album)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<u64>,
+}
+
+/// POST /api/v1/albums/{id}/items `{"ids": [...]}`: add items.
+async fn album_add(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(album): UrlPath<u64>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b: Ids = match body_json(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    let v = viewer.clone();
+    match own_album_do(&st, &viewer, album, move |idx| {
+        add_to_album(idx, &v, album, &b.ids)
+    })
+    .await
+    {
+        Ok(n) => ok(json!({ "changed": n })),
+        Err(r) => r,
+    }
+}
+
+/// POST /api/v1/albums/{id}/remove `{"ids": [...]}`: take items out.
+async fn album_remove(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(album): UrlPath<u64>,
+    body: axum::body::Bytes,
+) -> Response {
+    let b: Ids = match body_json(&body) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
+    match own_album_do(&st, &viewer, album, move |idx| {
+        let held = idx.album_items(album)?;
+        let mut n = 0;
+        for id in b.ids.into_iter().take(MANY).filter(|i| held.contains(i)) {
+            idx.set_in_album(album, id, false)?;
+            n += 1;
+        }
+        Ok(n)
+    })
+    .await
+    {
+        Ok(n) => ok(json!({ "changed": n })),
+        Err(r) => r,
     }
 }
 
