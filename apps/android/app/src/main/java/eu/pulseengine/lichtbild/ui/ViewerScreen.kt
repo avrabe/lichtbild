@@ -1,5 +1,27 @@
 package eu.pulseengine.lichtbild.ui
 
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.draw.clip
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -76,7 +98,9 @@ import eu.pulseengine.lichtbild.data.mediaUrl
 /** Full-screen pictures of one list, swiped through. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ViewerScreen(server: String, gallery: Gallery, source: String, start: Int, onBack: () -> Unit) {
+fun ViewerScreen(ctx: Ctx, source: String, start: Int, onBack: () -> Unit, addToAlbum: (Long) -> Unit) {
+    val gallery = ctx.gallery
+    val server = ctx.server
     val items = gallery.list(source)
     if (items.isEmpty()) {
         LaunchedEffect(Unit) { onBack() }
@@ -86,28 +110,42 @@ fun ViewerScreen(server: String, gallery: Gallery, source: String, start: Int, o
     var chrome by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf<Item?>(null) }
     var playLive by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     BackHandler(onBack = onBack)
-    // Light status bar icons on the black viewer; back to the theme's when leaving.
+    // Light status bar icons on the black viewer, and the system bars hide
+    // with the controls; both come back when leaving.
     val view = androidx.compose.ui.platform.LocalView.current
-    DisposableEffect(view) {
-        val window = (view.context as? android.app.Activity)?.window
-        val ctl = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+    val window = (view.context as? android.app.Activity)?.window
+    val ctl = remember(window) { window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) } }
+    DisposableEffect(ctl) {
         val was = ctl?.isAppearanceLightStatusBars
         ctl?.isAppearanceLightStatusBars = false
-        onDispose { if (was != null) ctl.isAppearanceLightStatusBars = was }
+        ctl?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        onDispose {
+            ctl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            if (was != null) ctl.isAppearanceLightStatusBars = was
+        }
     }
-    // Near the end of the timeline, load the next page.
-    if (source == Source.TIMELINE) {
+    LaunchedEffect(chrome) {
+        val bars = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+        if (chrome) ctl?.show(bars) else ctl?.hide(bars)
+    }
+    // Near the end of a paged list, load the next page.
+    if (Source.paged(source)) {
         LaunchedEffect(pager.currentPage) {
-            if (pager.currentPage >= items.size - 10) gallery.moreTimeline()
+            if (pager.currentPage >= items.size - 10) gallery.more(source)
         }
     }
     LaunchedEffect(pager.currentPage) { playLive = false }
+    var drag by remember { mutableFloatStateOf(0f) }
+    val fade = (1f - kotlin.math.abs(drag) / 1200f).coerceIn(0.3f, 1f)
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = fade))) {
         HorizontalPager(
             state = pager,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = drag },
             beyondViewportPageCount = 1,
             key = { items.getOrNull(it)?.id ?: it },
         ) { page ->
@@ -119,7 +157,13 @@ fun ViewerScreen(server: String, gallery: Gallery, source: String, start: Int, o
                     Video(mediaUrl(server, item.live), true, loop = false, onTap = { playLive = false }) {
                         playLive = false
                     }
-                else -> Photo(server, item, onTap = { chrome = !chrome })
+                else -> Photo(
+                    server, item,
+                    onTap = { chrome = !chrome },
+                    onDrag = { drag = it },
+                    onDismiss = onBack,
+                    onLongPress = if (item.live != null) ({ playLive = true }) else null,
+                )
             }
         }
         val item = items.getOrNull(pager.currentPage)
@@ -137,10 +181,11 @@ fun ViewerScreen(server: String, gallery: Gallery, source: String, start: Int, o
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0x66000000),
+                    containerColor = Color.Transparent,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White,
                 ),
+                modifier = Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0x99000000), Color.Transparent))),
             )
         }
         if (item != null) {
@@ -151,6 +196,9 @@ fun ViewerScreen(server: String, gallery: Gallery, source: String, start: Int, o
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 16.dp),
             ) {
                 HorizontalFloatingToolbar(expanded = true) {
+                    IconButton(onClick = { scope.launch { shareItems(context, server, listOf(item)) } }) {
+                        Icon(Icons.Outlined.Share, "Share")
+                    }
                     IconToggleButton(
                         checked = item.fav,
                         onCheckedChange = { gallery.setFav(item, it) },
@@ -166,17 +214,43 @@ fun ViewerScreen(server: String, gallery: Gallery, source: String, start: Int, o
                         }
                     }
                     IconButton(onClick = { info = item }) { Icon(Icons.Outlined.Info, "Details") }
+                    Box {
+                        IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                        DropdownMenu(more, { more = false }) {
+                            DropdownMenuItem({ Text("Add to album") }, { more = false; addToAlbum(item.id) },
+                                leadingIcon = { Icon(Icons.Outlined.LibraryAdd, null) })
+                            DropdownMenuItem({ Text("Save to this phone") }, { more = false; scope.launch { saveToPhone(context, server, item) } },
+                                leadingIcon = { Icon(Icons.Outlined.Download, null) })
+                            if (!item.isVideo) {
+                                DropdownMenuItem({ Text("Set as wallpaper") }, { more = false; scope.launch { setAsWallpaper(context, server, item) } },
+                                    leadingIcon = { Icon(Icons.Outlined.Wallpaper, null) })
+                            }
+                            DropdownMenuItem({ Text("Hide for me") }, {
+                                more = false
+                                gallery.hide(setOf(item.id))
+                                if (items.isEmpty()) onBack()
+                            }, leadingIcon = { Icon(Icons.Outlined.VisibilityOff, null) })
+                        }
+                    }
                 }
             }
         }
     }
-    info?.let { InfoSheet(it, onDismiss = { info = null }) }
+    info?.let { InfoSheet(ctx, it, onDismiss = { info = null }) }
 }
 
 /** A photo that zooms with two fingers or a double tap; swipes go to the pager unless zoomed. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Photo(server: String, item: Item, onTap: () -> Unit) {
+private fun Photo(
+    server: String,
+    item: Item,
+    onTap: () -> Unit,
+    onDrag: (Float) -> Unit = {},
+    onDismiss: () -> Unit = {},
+    onLongPress: (() -> Unit)? = null,
+) {
+    var dy by remember { mutableFloatStateOf(0f) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val state = rememberTransformableState { zoom, pan, _ ->
@@ -189,6 +263,7 @@ private fun Photo(server: String, item: Item, onTap: () -> Unit) {
             .pointerInput(item.id) {
                 detectTapGestures(
                     onTap = { onTap() },
+                    onLongPress = { onLongPress?.invoke() },
                     onDoubleTap = {
                         if (scale > 1f) {
                             scale = 1f
@@ -199,7 +274,22 @@ private fun Photo(server: String, item: Item, onTap: () -> Unit) {
                     },
                 )
             }
-            .transformable(state, canPan = { scale > 1f }),
+            .transformable(state, canPan = { scale > 1f })
+            // Swipe down (or up) to close, while not zoomed in.
+            .draggable(
+                rememberDraggableState { d ->
+                    dy += d
+                    onDrag(dy)
+                },
+                Orientation.Vertical,
+                enabled = scale == 1f,
+                onDragStopped = {
+                    if (kotlin.math.abs(dy) > 220f) onDismiss() else {
+                        dy = 0f
+                        onDrag(0f)
+                    }
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         SubcomposeAsyncImage(
@@ -296,34 +386,99 @@ private fun Video(url: String, playing: Boolean, loop: Boolean = false, onTap: (
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun InfoSheet(item: Item, onDismiss: () -> Unit) {
-    val app = LocalContext.current.applicationContext as LichtbildApp
+private fun InfoSheet(ctx: Ctx, item: Item, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val app = context.applicationContext as LichtbildApp
     val detail by produceState<Result<ItemDetail>?>(null, item.id) {
         value = runCatching { app.api()!!.item(item.id) }
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.padding(bottom = 24.dp)) {
+        Column(Modifier.padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
+            val v = detail?.getOrNull()
             ListItem(
-                headlineContent = { Text(takenTitle(item.taken)) },
-                supportingContent = { if (item.date_estimated) Text("Date estimated from the file") },
                 overlineContent = { Text("Taken") },
+                headlineContent = { Text(takenTitle(item.taken) + (v?.taken_offset?.let { "  (UTC$it)" } ?: "")) },
+                supportingContent = { Text(dateSource(v?.date_source, item.date_estimated)) },
+                leadingContent = { Icon(Icons.Outlined.CalendarMonth, null) },
+                modifier = Modifier.clickableRow {
+                    onDismiss()
+                    val day = item.taken.take(10)
+                    if (day.length == 10) ctx.list(dayTitle(day), Source.days(day, day))
+                },
             )
             val d = detail
             when {
-                d == null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    LoadingIndicator()
-                }
+                d == null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator() }
                 d.isFailure -> ListItem(headlineContent = { Text(explain(d.exceptionOrNull()!!)) })
-                else -> {
-                    val v = d.getOrThrow()
-                    if (v.place != null) {
+            }
+            if (v != null) {
+                if (v.lat != null && v.lon != null) {
+                    ListItem(
+                        overlineContent = { Text("Place") },
+                        headlineContent = { Text(v.place?.let { (if (v.estimated_place) "About " else "Near ") + it } ?: "%.5f, %.5f".format(v.lat, v.lon)) },
+                        supportingContent = { Text(if (v.estimated_place) "Estimated from pictures taken shortly before or after · open in maps" else "Open in maps") },
+                        leadingContent = { Icon(Icons.Outlined.Place, null) },
+                        modifier = Modifier.clickableRow {
+                            val uri = android.net.Uri.parse("geo:${v.lat},${v.lon}?q=${v.lat},${v.lon}")
+                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
+                        },
+                    )
+                }
+                if (v.faces.isNotEmpty()) {
+                    Section("People")
+                    androidx.compose.foundation.lazy.LazyRow(
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(v.faces.size) { i ->
+                            val f = v.faces[i]
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.width(80.dp).clickableRow {
+                                    if (f.person != null) {
+                                        onDismiss()
+                                        ctx.list(f.name ?: "", Source.person(f.person))
+                                    }
+                                },
+                            ) {
+                                AsyncImage(mediaUrl(ctx.server, f.face), null, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(64.dp).clip(androidx.compose.material3.MaterialShapes.Cookie9Sided.toShape()))
+                                Text(f.name ?: "Not named", style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                                    color = if (f.name == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+                if (v.things.isNotEmpty()) {
+                    Section("In the picture")
+                    androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (t in v.things) {
+                            androidx.compose.material3.SuggestionChip(
+                                onClick = { onDismiss(); ctx.list(t.name, Source.search(t.name)) },
+                                label = { Text(if (t.count > 1) "${t.count} × ${t.name}" else t.name) },
+                            )
+                        }
+                    }
+                }
+                if (v.text.isNotEmpty()) {
+                    Section("Text in the picture")
+                    Text(v.text.joinToString("\n"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+                if (v.transcript.isNotEmpty()) {
+                    Section("What was said")
+                    for (p in v.transcript) {
                         ListItem(
-                            overlineContent = { Text("Place") },
-                            headlineContent = { Text(v.place) },
-                            supportingContent = { if (v.estimated_place) Text("Estimated from nearby pictures") },
+                            overlineContent = { Text(duration((p.start * 1000).toLong())) },
+                            headlineContent = { Text(p.text) },
                         )
+                    }
+                }
+                if (v.camera.isNotEmpty()) {
+                    Section("Camera")
+                    for (c in v.camera) {
+                        ListItem(overlineContent = { Text(c.label) }, headlineContent = { Text(c.value) })
                     }
                 }
             }
@@ -333,15 +488,24 @@ private fun InfoSheet(item: Item, onDismiss: () -> Unit) {
                     Text(
                         buildString {
                             if (item.width > 0) append("${item.width} × ${item.height}")
+                            if (item.width > 0 && !item.isVideo) append(" · %.1f MP".format(item.width * item.height / 1e6))
                             item.duration_ms?.let { append(" · ${duration(it)}") }
                         },
                     )
                 },
-                supportingContent = { Text("Library: ${item.library}") },
+                supportingContent = { Text("Library: ${item.library}" + if ((v?.copies ?: item.copies) > 1) " · ${v?.copies ?: item.copies} copies" else "") },
+                leadingContent = { Icon(Icons.Outlined.Image, null) },
             )
-            if (item.copies > 1) {
-                ListItem(headlineContent = { Text("${item.copies} copies of this picture") })
-            }
         }
     }
+}
+
+/** How the date was found, in plain words. */
+private fun dateSource(s: String?, estimated: Boolean): String = when (s) {
+    "exif" -> "From the camera"
+    "exif-other" -> "From the camera (not the moment it was taken)"
+    "file-name" -> "Estimated from the file name"
+    "file-time" -> "Estimated from the file's time"
+    "video", "video-utc" -> "From the camera"
+    else -> if (estimated) "Estimated" else ""
 }

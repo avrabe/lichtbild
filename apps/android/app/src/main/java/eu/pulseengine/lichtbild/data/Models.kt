@@ -69,13 +69,107 @@ data class Items(val items: List<Item> = emptyList())
 data class SearchAnswer(val items: List<Item> = emptyList(), val looks: List<Item> = emptyList())
 
 @Serializable
+data class Labeled(val label: String, val value: String)
+
+@Serializable
+data class FaceRow(
+    val face: String,
+    val key: Int = 0,
+    val person: Long? = null,
+    val name: String? = null,
+    val confirmed: Boolean = false,
+)
+
+@Serializable
+data class Thing(val name: String, val count: Int = 1)
+
+@Serializable
+data class Said(val start: Double, val end: Double = start, val text: String)
+
+@Serializable
 data class ItemDetail(
     val item: Item,
     val place: String? = null,
     val lat: Double? = null,
     val lon: Double? = null,
     val estimated_place: Boolean = false,
+    val taken_offset: String? = null,
+    val date_source: String = "",
+    val camera: List<Labeled> = emptyList(),
+    val faces: List<FaceRow> = emptyList(),
+    val things: List<Thing> = emptyList(),
+    val text: List<String> = emptyList(),
+    val transcript: List<Said> = emptyList(),
+    val copies: Int = 1,
 )
+
+@Serializable
+data class LibraryCard(
+    val who: String,
+    val title: String,
+    val count: Long = 0,
+    val years: List<String>? = null,
+    val latest: List<Item> = emptyList(),
+)
+
+@Serializable
+data class BirthdayRow(val id: Long, val name: String, val turns: Int? = null, val items: List<Item> = emptyList())
+
+@Serializable
+data class Home(
+    val libraries: List<LibraryCard> = emptyList(),
+    val on_this_day: List<Item> = emptyList(),
+    val birthdays: List<BirthdayRow> = emptyList(),
+)
+
+@Serializable
+data class MonthRow(val month: String, val items: Int)
+
+@Serializable
+data class Months(val months: List<MonthRow> = emptyList())
+
+@Serializable
+data class RecentGroup(val day: String? = null, val items: List<Item> = emptyList())
+
+@Serializable
+data class Recent(val groups: List<RecentGroup> = emptyList())
+
+@Serializable
+data class TripRow(
+    val from: String,
+    val to: String,
+    val places: List<String> = emptyList(),
+    val items: Int = 0,
+    val cover: String? = null,
+)
+
+@Serializable
+data class Trips(val trips: List<TripRow> = emptyList())
+
+@Serializable
+data class EventRow(
+    val from: String,
+    val to: String,
+    val place: String? = null,
+    val items: Int = 0,
+    val cover: String? = null,
+    val people: List<String> = emptyList(),
+)
+
+@Serializable
+data class Events(val events: List<EventRow> = emptyList())
+
+@Serializable
+data class CountryRow(val code: String, val name: String, val items: Int = 0, val days: Int = 0, val cover: String? = null)
+
+@Serializable
+data class Countries(val countries: List<CountryRow> = emptyList())
+
+@Serializable
+data class Changed(val changed: Int = 0)
+
+@Serializable
+data class Created(val id: Long)
 
 @Serializable
 data class PersonRow(val id: Long, val name: String, val photos: Int = 0, val face: String? = null)

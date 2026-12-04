@@ -1,56 +1,58 @@
 package eu.pulseengine.lichtbild.ui
 
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Collections
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
-import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,34 +71,43 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import coil3.compose.AsyncImage
 import eu.pulseengine.lichtbild.LichtbildApp
 import eu.pulseengine.lichtbild.Signed
 import eu.pulseengine.lichtbild.data.AlbumRow
-import eu.pulseengine.lichtbild.data.PersonRow
-import eu.pulseengine.lichtbild.data.mediaUrl
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable object PhotosRoute
+@Serializable object MemoriesRoute
+@Serializable object CollectionsRoute
 @Serializable object SearchRoute
 @Serializable object PeopleRoute
-@Serializable object CollectionsRoute
-@Serializable object FavouritesRoute
-@Serializable data class PersonRoute(val id: Long, val name: String)
-@Serializable data class AlbumRoute(val id: Long, val name: String)
+@Serializable object PlacesRoute
+@Serializable object TripsRoute
+@Serializable object EventsRoute
+
+/** A titled grid of one list: favourites, an album, a person, days, ... */
+@Serializable data class ListRoute(val title: String, val source: String, val subtitle: String = "")
 @Serializable data class ViewerRoute(val source: String, val index: Int)
 
 private data class Tab(val route: Any, val label: String, val on: ImageVector, val off: ImageVector)
 
 private val tabs = listOf(
     Tab(PhotosRoute, "Photos", Icons.Filled.Photo, Icons.Outlined.Photo),
-    Tab(SearchRoute, "Search", Icons.Filled.Search, Icons.Outlined.Search),
-    Tab(PeopleRoute, "People", Icons.Filled.People, Icons.Outlined.People),
+    Tab(MemoriesRoute, "Memories", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
     Tab(CollectionsRoute, "Collections", Icons.Filled.Collections, Icons.Outlined.Collections),
+    Tab(SearchRoute, "Search", Icons.Filled.Search, Icons.Outlined.Search),
 )
 
-/** The signed-in app: tabs on a phone, a rail on a tablet. */
+/** What every screen needs: the server, the lists, navigation. */
+class Ctx(val signed: Signed, val gallery: Gallery, val nav: NavHostController) {
+    val server get() = signed.server.url
+    fun open(source: String, index: Int) = nav.navigate(ViewerRoute(source, index))
+    fun list(title: String, source: String, subtitle: String = "") = nav.navigate(ListRoute(title, source, subtitle))
+}
+
+/** The signed-in app: a navigation bar on a phone, a rail on a tablet. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MainScreen(signed: Signed) {
     val gallery: Gallery = viewModel()
@@ -105,9 +115,18 @@ fun MainScreen(signed: Signed) {
     val app = LocalContext.current.applicationContext as LichtbildApp
     val scope = rememberCoroutineScope()
     val server = signed.server.url
+    val ctx = remember(signed, nav) { Ctx(signed, gallery, nav) }
+    val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(server, signed.server.user) { gallery.clear() }
     LaunchedEffect(gallery.signedOut.value) {
         if (gallery.signedOut.value) app.store.signOut(server)
+    }
+    val msg = gallery.message.value
+    LaunchedEffect(msg) {
+        val (text, undo) = msg ?: return@LaunchedEffect
+        gallery.message.value = null
+        val r = snackbar.showSnackbar(text, actionLabel = undo?.let { "Undo" }, duration = SnackbarDuration.Short)
+        if (r == SnackbarResult.ActionPerformed) undo?.invoke()
     }
     val entry by nav.currentBackStackEntryAsState()
     val dest = entry?.destination
@@ -124,30 +143,39 @@ fun MainScreen(signed: Signed) {
         }
     }
     val switchServer: () -> Unit = { scope.launch { app.store.open(null) } }
+    var picking by remember { mutableStateOf<Set<Long>?>(null) }
 
     val content: @Composable () -> Unit = {
-        NavHost(nav, startDestination = PhotosRoute) {
-            composable<PhotosRoute> {
-                PhotosScreen(signed, gallery, open = { nav.navigate(ViewerRoute(Source.TIMELINE, it)) }, signOut, switchServer)
+        Box(Modifier.fillMaxSize()) {
+            NavHost(nav, startDestination = PhotosRoute) {
+                composable<PhotosRoute> { PhotosScreen(ctx, signOut, switchServer) }
+                composable<MemoriesRoute> { MemoriesScreen(ctx) }
+                composable<CollectionsRoute> { CollectionsScreen(ctx) }
+                composable<SearchRoute> { SearchScreen(ctx) }
+                composable<PeopleRoute> { PeopleScreen(ctx) }
+                composable<PlacesRoute> { PlacesScreen(ctx) }
+                composable<TripsRoute> { TripsScreen(ctx) }
+                composable<EventsRoute> { EventsScreen(ctx) }
+                composable<ListRoute> { e ->
+                    val r = e.toRoute<ListRoute>()
+                    ListScreen(ctx, r.title, r.source, r.subtitle)
+                }
+                composable<ViewerRoute> { e ->
+                    val r = e.toRoute<ViewerRoute>()
+                    ViewerScreen(ctx, r.source, r.index, onBack = { nav.popBackStack() }, addToAlbum = { picking = setOf(it) })
+                }
             }
-            composable<SearchRoute> { SearchScreen(server, gallery, nav) }
-            composable<PeopleRoute> { PeopleScreen(server, nav) }
-            composable<CollectionsRoute> { CollectionsScreen(server, nav) }
-            composable<FavouritesRoute> {
-                ListScreen("Favourites", server, gallery, Source.FAVOURITES, nav)
+            if (!inViewer) {
+                SelectionBar(ctx, modifier = Modifier.align(Alignment.BottomCenter), addToAlbum = { picking = it })
             }
-            composable<PersonRoute> { e ->
-                val r = e.toRoute<PersonRoute>()
-                ListScreen(r.name, server, gallery, Source.person(r.id), nav)
-            }
-            composable<AlbumRoute> { e ->
-                val r = e.toRoute<AlbumRoute>()
-                ListScreen(r.name, server, gallery, Source.album(r.id), nav)
-            }
-            composable<ViewerRoute> { e ->
-                val r = e.toRoute<ViewerRoute>()
-                ViewerScreen(server, gallery, r.source, r.index, onBack = { nav.popBackStack() })
-            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (inViewer) 96.dp else 16.dp))
+        }
+    }
+    picking?.let { ids ->
+        AlbumPicker(gallery, onDismiss = { picking = null }) { album, name ->
+            gallery.addToAlbum(album, name, ids)
+            gallery.selected.value = emptySet()
+            picking = null
         }
     }
     if (inViewer) {
@@ -160,7 +188,7 @@ fun MainScreen(signed: Signed) {
                 val selected = dest?.route?.contains(t.route::class.qualifiedName ?: "-") == true
                 item(
                     selected = selected,
-                    onClick = { go(t.route) },
+                    onClick = { gallery.selected.value = emptySet(); go(t.route) },
                     icon = { Icon(if (selected) t.on else t.off, contentDescription = null) },
                     label = { Text(t.label) },
                 )
@@ -169,260 +197,74 @@ fun MainScreen(signed: Signed) {
     ) { content() }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+/** While items are selected: a floating toolbar with what can be done with them. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PhotosScreen(
-    signed: Signed,
-    gallery: Gallery,
-    open: (Int) -> Unit,
-    signOut: () -> Unit,
-    switchServer: () -> Unit,
-) {
-    val items = gallery.list(Source.TIMELINE)
-    LaunchedEffect(Unit) { if (items.isEmpty()) gallery.refreshTimeline() }
-    var menu by remember { mutableStateOf(false) }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(signed.server.name) },
-                actions = {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Outlined.AccountCircle, contentDescription = "Account")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Signed in as ${signed.server.user}") },
-                            onClick = {},
-                            enabled = false,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Other server") },
-                            leadingIcon = { Icon(Icons.Outlined.Dns, null) },
-                            onClick = { menu = false; switchServer() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Sign out") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, null) },
-                            onClick = { menu = false; signOut() },
-                        )
-                    }
-                },
-            )
-        },
-    ) { pad ->
-        val loading = gallery.loading[Source.TIMELINE] == true
-        PullToRefreshBox(
-            isRefreshing = loading && items.isEmpty(),
-            onRefresh = { gallery.refreshTimeline() },
-            modifier = Modifier.padding(top = pad.calculateTopPadding()),
-        ) {
-            val error = gallery.errors[Source.TIMELINE]
-            if (items.isEmpty() && !loading) {
-                Empty(error ?: "No photos yet.")
-            } else {
-                PhotoGrid(
-                    server = signed.server.url,
-                    items = items,
-                    loading = loading,
-                    byMonth = true,
-                    onOpen = open,
-                    onMore = { gallery.moreTimeline() },
-                    contentPadding = PaddingValues(bottom = pad.calculateBottomPadding()),
-                )
+private fun SelectionBar(ctx: Ctx, modifier: Modifier, addToAlbum: (Set<Long>) -> Unit) {
+    val g = ctx.gallery
+    val sel = g.selected.value
+    if (sel.isEmpty()) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    BackHandler { g.selected.value = emptySet() }
+    HorizontalFloatingToolbar(
+        expanded = true,
+        modifier = modifier.navigationBarsPadding().padding(bottom = 16.dp),
+        colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
+        leadingContent = {
+            androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                IconButton(onClick = { g.selected.value = emptySet() }) { Icon(Icons.Outlined.Close, "Stop selecting") }
+                Text("${sel.size}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(end = 8.dp))
             }
+        },
+    ) {
+        IconButton(onClick = {
+            val items = g.lists.values.flatten().distinctBy { it.id }.filter { it.id in sel }
+            scope.launch { shareItems(context, ctx.server, items) }
+        }) { Icon(Icons.Outlined.Share, "Share") }
+        IconButton(onClick = { g.setFav(sel, true); g.selected.value = emptySet() }) {
+            Icon(Icons.Outlined.FavoriteBorder, "Add to favourites")
+        }
+        IconButton(onClick = { addToAlbum(sel) }) { Icon(Icons.Outlined.LibraryAdd, "Add to album") }
+        IconButton(onClick = { g.hide(sel); g.selected.value = emptySet() }) {
+            Icon(Icons.Outlined.VisibilityOff, "Hide for me")
         }
     }
 }
 
-/** A titled list: favourites, an album, a person's photos. */
+/** Choose one of the person's albums, or name a new one. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ListScreen(title: String, server: String, gallery: Gallery, source: String, nav: NavHostController) {
-    val items = gallery.list(source)
-    LaunchedEffect(source) { gallery.load(source) }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    IconButton(onClick = { nav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-                    }
-                },
-            )
-        },
-    ) { pad ->
-        val loading = gallery.loading[source] == true
-        if (items.isEmpty() && !loading) {
-            Box(Modifier.padding(pad)) { Empty(gallery.errors[source] ?: "Nothing here yet.") }
-        } else {
-            PhotoGrid(
-                server = server,
-                items = items,
-                loading = loading && items.isEmpty(),
-                byMonth = source != Source.FAVOURITES,
-                onOpen = { nav.navigate(ViewerRoute(source, it)) },
-                contentPadding = pad,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SearchScreen(server: String, gallery: Gallery, nav: NavHostController) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var asked by rememberSaveable { mutableStateOf("") }
-    val bar = rememberSearchBarState()
-    Scaffold(
-        topBar = {
-            SearchBar(
-                state = bar,
-                inputField = {
-                    SearchBarDefaults.InputField(
-                        query = query,
-                        onQueryChange = { query = it },
-                        onSearch = {
-                            asked = it.trim()
-                            if (asked.isNotEmpty()) gallery.load(Source.search(asked))
-                        },
-                        expanded = false,
-                        onExpandedChange = {},
-                        placeholder = { Text("Search words, places, people, things") },
-                        leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                    )
-                },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-        },
-    ) { pad ->
-        if (asked.isEmpty()) {
-            Box(Modifier.padding(pad)) {
-                Empty("Search what was said in videos, text in pictures, places, dates, names and what pictures show.")
-            }
-            return@Scaffold
-        }
-        val src = Source.search(asked)
-        val hits = gallery.list(src)
-        val looks = gallery.list(Source.looks(asked))
-        val loading = gallery.loading[src] == true
-        if (hits.isEmpty() && looks.isEmpty() && !loading) {
-            Box(Modifier.padding(pad)) { Empty(gallery.errors[src] ?: "Nothing found for “$asked”.") }
-            return@Scaffold
-        }
-        // Exact hits first; pictures that only look like the words below, as their own list.
-        Column(Modifier.padding(pad)) {
-            if (hits.isNotEmpty() || loading) {
-                PhotoGrid(
-                    server = server,
-                    items = hits,
-                    loading = loading,
-                    byMonth = false,
-                    onOpen = { nav.navigate(ViewerRoute(src, it)) },
-                    modifier = Modifier.weight(if (looks.isEmpty()) 1f else 0.6f),
-                )
-            }
-            if (looks.isNotEmpty()) {
-                Text(
-                    "Looks like “$asked”",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 8.dp),
-                )
-                PhotoGrid(
-                    server = server,
-                    items = looks,
-                    loading = false,
-                    byMonth = false,
-                    onOpen = { nav.navigate(ViewerRoute(Source.looks(asked), it)) },
-                    modifier = Modifier.weight(if (hits.isEmpty()) 1f else 0.4f),
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun PeopleScreen(server: String, nav: NavHostController) {
-    val app = LocalContext.current.applicationContext as LichtbildApp
-    val people by produceState<Result<List<PersonRow>>?>(null, server) {
-        value = runCatching { app.api()!!.people().people }
-    }
-    Scaffold(topBar = { TopAppBar(title = { Text("People") }) }) { pad ->
-        val p = people
-        when {
-            p == null -> Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) { LoadingIndicator() }
-            p.isFailure -> Box(Modifier.padding(pad)) { Empty(explain(p.exceptionOrNull()!!)) }
-            p.getOrThrow().isEmpty() -> Box(Modifier.padding(pad)) {
-                Empty("No named people yet. Name faces on the web, under People.")
-            }
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(112.dp),
-                contentPadding = PaddingValues(16.dp, pad.calculateTopPadding() + 8.dp, 16.dp, 16.dp),
+fun AlbumPicker(gallery: Gallery, onDismiss: () -> Unit, onPick: (AlbumRow?, String?) -> Unit) {
+    LaunchedEffect(Unit) { gallery.loadAlbums() }
+    var name by rememberSaveable { mutableStateOf("") }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Text("Add to album", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(24.dp, 0.dp, 24.dp, 12.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                items(p.getOrThrow(), key = { it.id }) { person ->
-                    Column(
-                        Modifier.clickable { nav.navigate(PersonRoute(person.id, person.name)) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        AsyncImage(
-                            model = person.face?.let { mediaUrl(server, it) },
-                            contentDescription = person.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(96.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainer),
-                        )
-                        Text(person.name, style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-                        Text("${person.photos} photos", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                OutlinedTextField(
+                    name, { name = it.take(80) },
+                    label = { Text("New album") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(onClick = { onPick(null, name.trim()) }, enabled = name.isNotBlank()) {
+                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                    Text("Create")
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun CollectionsScreen(server: String, nav: NavHostController) {
-    val app = LocalContext.current.applicationContext as LichtbildApp
-    val albums by produceState<Result<List<AlbumRow>>?>(null, server) {
-        value = runCatching { app.api()!!.albums().albums }
-    }
-    Scaffold(topBar = { TopAppBar(title = { Text("Collections") }) }) { pad ->
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(160.dp),
-            contentPadding = PaddingValues(16.dp, pad.calculateTopPadding() + 8.dp, 16.dp, 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item(key = "fav") {
-                Collection(
-                    title = "Favourites",
-                    subtitle = "",
-                    cover = null,
-                    icon = Icons.Filled.Favorite,
-                    onClick = { nav.navigate(FavouritesRoute) },
-                )
-            }
-            val a = albums
-            when {
-                a == null -> item { LoadingIndicator() }
-                a.isFailure -> item { Text(explain(a.exceptionOrNull()!!)) }
-                else -> items(a.getOrThrow(), key = { it.id }) { album ->
-                    Collection(
-                        title = album.name,
-                        subtitle = buildString {
-                            append("${album.items} pictures")
-                            if (!album.mine) append(" · shared with you")
-                            else if (album.shared) append(" · shared")
-                        },
-                        cover = album.cover?.let { mediaUrl(server, "thumb/$it") },
-                        icon = Icons.Outlined.Collections,
-                        onClick = { nav.navigate(AlbumRoute(album.id, album.name)) },
+            val mine = gallery.albums.value.orEmpty().filter { it.mine }
+            LazyColumn(Modifier.padding(top = 8.dp)) {
+                items(mine, key = { it.id }) { a ->
+                    ListItem(
+                        headlineContent = { Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text("${a.items} pictures") },
+                        leadingContent = { Icon(Icons.Outlined.PhotoAlbum, null) },
+                        modifier = Modifier.padding(horizontal = 8.dp).clickableRow { onPick(a, null) },
                     )
                 }
             }
@@ -430,26 +272,28 @@ private fun CollectionsScreen(server: String, nav: NavHostController) {
     }
 }
 
+fun Modifier.clickableRow(onClick: () -> Unit): Modifier =
+    this.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+
+/** A back arrow for screens below a tab. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Collection(title: String, subtitle: String, cover: String?, icon: ImageVector, onClick: () -> Unit) {
-    Column(Modifier.clickable(onClick = onClick)) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (cover != null) {
-                AsyncImage(cover, title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Icon(icon, null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+fun BackBar(title: String, nav: NavHostController, subtitle: String = "", actions: @Composable () -> Unit = {}) {
+    TopAppBar(
+        title = {
+            Column {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotEmpty()) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-        }
-        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp))
-        if (subtitle.isNotEmpty()) {
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+        },
+        navigationIcon = {
+            IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        },
+        actions = { actions() },
+    )
 }
 
 @Composable

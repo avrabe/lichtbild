@@ -188,6 +188,62 @@ class Api(val server: String, private val http: OkHttpClient, private val token:
 
     suspend fun albumItems(id: Long): Items = get("albums/$id/items", Items.serializer())
 
+    suspend fun home(): Home = get("home", Home.serializer())
+
+    suspend fun months(kind: String? = null): Months = get("months", Months.serializer(), mapOf("kind" to kind))
+
+    suspend fun recent(): Recent = get("recent", Recent.serializer())
+
+    /** One day (`from` = `to`), a run of days, or one day in every year (`md`). */
+    suspend fun days(from: String? = null, to: String? = null, md: String? = null): Items =
+        get("days", Items.serializer(), mapOf("from" to from, "to" to to, "md" to md))
+
+    suspend fun trips(): Trips = get("trips", Trips.serializer())
+
+    suspend fun events(): Events = get("events", Events.serializer())
+
+    suspend fun countries(): Countries = get("countries", Countries.serializer())
+
+    suspend fun hidden(): Items = get("hidden", Items.serializer())
+
+    suspend fun setHidden(id: Long, hidden: Boolean) {
+        call<Unit>(if (hidden) "PUT" else "DELETE", url("items/$id/hidden"), if (hidden) EMPTY else null, null)
+    }
+
+    private fun idsBody(ids: List<Long>, extra: Pair<String, Boolean>? = null, name: String? = null): RequestBody =
+        buildJsonObject {
+            put("ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            extra?.let { put(it.first, it.second) }
+            name?.let { put("name", it) }
+        }.toString().toRequestBody(JSON)
+
+    suspend fun setFavMany(ids: List<Long>, fav: Boolean): Changed =
+        call("POST", url("items/fav"), idsBody(ids, "fav" to fav), Changed.serializer())!!
+
+    suspend fun setHiddenMany(ids: List<Long>, hidden: Boolean): Changed =
+        call("POST", url("items/hidden"), idsBody(ids, "hidden" to hidden), Changed.serializer())!!
+
+    suspend fun newAlbum(name: String, ids: List<Long>): Created =
+        call("POST", url("albums"), idsBody(ids, name = name), Created.serializer())!!
+
+    suspend fun addToAlbum(album: Long, ids: List<Long>): Changed =
+        call("POST", url("albums/$album/items"), idsBody(ids), Changed.serializer())!!
+
+    suspend fun removeFromAlbum(album: Long, ids: List<Long>): Changed =
+        call("POST", url("albums/$album/remove"), idsBody(ids), Changed.serializer())!!
+
+    suspend fun changeAlbum(album: Long, name: String? = null, shared: Boolean? = null) {
+        val body = buildJsonObject {
+            name?.let { put("name", it) }
+            shared?.let { put("shared", it) }
+        }.toString().toRequestBody(JSON)
+        call<Unit>("PATCH", url("albums/$album"), body, null)
+    }
+
+    suspend fun deleteAlbum(album: Long) {
+        call<Unit>("DELETE", url("albums/$album"), null, null)
+    }
+
     companion object {
         private val JSON = "application/json".toMediaType()
         private val EMPTY = ByteArray(0).toRequestBody(null)
