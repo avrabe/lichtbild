@@ -239,6 +239,7 @@ at nice 0.
 | F231 | REQ-API-001 | a bulk hide or favourite through the app reaches another library's items | `the_app_hides_favours_and_keeps_albums_for_the_person` |
 | F232 | REQ-API-001 | the app's days query accepts any range, including none | `the_app_gets_the_memories_and_days_the_person_sees` |
 | F233 | REQ-API-001 | the app changes or deletes someone else's album | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F234 | REQ-TRIP-001 | a trip far from every known town is named by its grid key | `a_trip_where_no_town_is_known_has_no_place_name` |
 | F182 | REQ-FACE-005 | hidden faces are still listed with the photo | `strangers_and_people_can_be_hidden_and_shown_again` |
 | F183 | REQ-FACE-005 | a hidden person is still suggested by name | `strangers_and_people_can_be_hidden_and_shown_again` |
 | F106 | REQ-SEE-001 | a whole-picture texture is kept as a thing | `whole_picture_boxes_need_a_sure_find` |

@@ -132,9 +132,13 @@ pub fn find(
                 .or_else(|| inside.iter().find_map(|d| d.cover))
                 .or_else(|| inside.first().and_then(|d| d.ids.first().copied()))?;
             let mut count: Vec<(String, usize)> = Vec::new();
-            if places.is_some() {
+            // Only real names: a day with no known town nearby names nothing
+            // (the grid key that tells places apart is not a name).
+            if let Some(pl) = places {
                 for at in ats {
-                    let p = name(at);
+                    let Some(p) = pl.nearest(at.0, at.1).map(|n| n.label) else {
+                        continue;
+                    };
                     match count.iter_mut().find(|(q, _)| *q == p) {
                         Some(c) => c.1 += 1,
                         None => count.push((p, 1)),
