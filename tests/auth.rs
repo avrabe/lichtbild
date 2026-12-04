@@ -29,6 +29,8 @@ const KEY_PEM: &str = include_str!("fixtures/test-oidc-rsa.pem");
 const CLIENT_ID: &str = "lichtbild-test";
 /// A made-up provider project id, the extra audience Zitadel adds.
 const PROJECT_ID: &str = "project-1";
+/// The phone apps' client: a native app with PKCE and no secret.
+const APP_CLIENT_ID: &str = "lichtbild-app-test";
 
 #[derive(Default, Clone)]
 struct Mock {
@@ -119,9 +121,22 @@ async fn mock_provider() -> Shared {
         .route("/jwks", axum::routing::get(|| async { axum::Json(jwk()) }))
         .route(
             "/token",
-            axum::routing::post(move |body: String| {
+            axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
                 let m = s2.lock().unwrap().clone();
                 async move {
+                    // A public client names itself in the body and sends no
+                    // secret; the web client authenticates with Basic.
+                    let client = body
+                        .split('&')
+                        .find_map(|kv| kv.strip_prefix("client_id="))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| CLIENT_ID.to_string());
+                    if client == APP_CLIENT_ID
+                        && (headers.contains_key("authorization") || body.contains("client_secret"))
+                    {
+                        return (StatusCode::BAD_REQUEST, "secret from a public client")
+                            .into_response();
+                    }
                     // Code flow with PKCE: the verifier must be present.
                     if !body.contains("code_verifier=")
                         || !body.contains("grant_type=authorization_code")
@@ -140,9 +155,9 @@ async fn mock_provider() -> Shared {
                     let aud = if m.wrong_audience {
                         serde_json::json!("someone-else")
                     } else if let Some(extra) = &m.extra_audience {
-                        serde_json::json!([CLIENT_ID, extra])
+                        serde_json::json!([client, extra])
                     } else {
-                        serde_json::json!(CLIENT_ID)
+                        serde_json::json!(client)
                     };
                     let mut claims = serde_json::json!({
                         "iss": m.issuer, "sub": m.sub, "aud": aud,
@@ -236,6 +251,10 @@ fn make_auth(issuer: &str, secret: &std::path::Path, public_url: &str, with_p1: 
             ca_file: None,
             trusted_audiences: vec![PROJECT_ID.into()],
             public_url: public_url.into(),
+            app: Some(lichtbild::auth::AppLogin {
+                client_id: APP_CLIENT_ID.into(),
+                redirect_uri: lichtbild::auth::APP_REDIRECT.into(),
+            }),
         },
         people,
         vec!["p1".into(), "p2".into()],
@@ -3111,4 +3130,211 @@ async fn the_family_tree_follows_from_relations_and_offers_the_rest() {
     )
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+/// An app login (REQ-AUTH-004): the app ran the provider's login itself
+/// and hands over the code; the answer's token, or the failed answer.
+async fn app_login(e: &Env, nonce: &str) -> Resp {
+    e.mock.lock().unwrap().nonce = Some("app-nonce".into());
+    let body = serde_json::json!({
+        "code": "code-from-the-provider",
+        "code_verifier": "v".repeat(43),
+        "nonce": nonce,
+    })
+    .to_string();
+    req_with_body(
+        &e.app,
+        "POST",
+        "/api/v1/session",
+        None,
+        &body,
+        &[("content-type", "application/json")],
+    )
+    .await
+}
+
+async fn api(e: &Env, method: &str, uri: &str, token: Option<&str>) -> Resp {
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let h: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+    req_with(&e.app, method, uri, None, false, &h).await
+}
+
+fn json(r: &Resp) -> serde_json::Value {
+    serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("not JSON: {}", r.body))
+}
+
+// rivet: verifies REQ-API-001, REQ-AUTH-004
+#[tokio::test]
+async fn the_app_signs_in_and_sees_what_the_person_sees() {
+    let e = env("http://localhost").await;
+    // Before signing in: only what the app needs to start.
+    let info = api(&e, "GET", "/api/v1/info", None).await;
+    assert_eq!(info.status, StatusCode::OK);
+    let i = json(&info);
+    assert_eq!(i["api"], 1);
+    assert_eq!(i["login"]["client_id"], APP_CLIENT_ID);
+    assert_eq!(i["login"]["redirect_uri"], lichtbild::auth::APP_REDIRECT);
+    for uri in [
+        "/api/v1/me",
+        "/api/v1/timeline",
+        "/api/v1/people",
+        "/api/v1/nothing",
+    ] {
+        let r = api(&e, "GET", uri, None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri} without a token");
+        assert_eq!(json(&r)["error"], "sign in first");
+    }
+
+    // A wrong nonce, a malformed verifier and garbage get no token.
+    assert_eq!(
+        app_login(&e, "other-nonce").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let bad = req_with_body(
+        &e.app,
+        "POST",
+        "/api/v1/session",
+        None,
+        r#"{"code":"c","code_verifier":"short","nonce":"app-nonce"}"#,
+        &[],
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let junk = req_with_body(&e.app, "POST", "/api/v1/session", None, "code=c", &[]).await;
+    assert_eq!(junk.status, StatusCode::BAD_REQUEST);
+
+    let r = app_login(&e, "app-nonce").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let s = json(&r);
+    let token = s["token"].as_str().unwrap().to_string();
+    assert!(token.len() >= 40);
+    assert_eq!(s["name"], "p1");
+
+    // The browser's cookie is no key to the API.
+    let cookie = format!("lichtbild_session={token}");
+    let r = req_with(&e.app, "GET", "/api/v1/me", Some(&cookie), false, &[]).await;
+    assert_eq!(
+        r.status,
+        StatusCode::UNAUTHORIZED,
+        "cookie accepted under /api"
+    );
+
+    let me = json(&api(&e, "GET", "/api/v1/me", Some(&token)).await);
+    assert_eq!(me["libraries"], serde_json::json!(["p1"]));
+
+    // The timeline holds p1's items only, with paths that load with the token.
+    let all = e.idx.all().unwrap();
+    let p2 = all.iter().find(|(_, r)| r.label == "p2").unwrap().0;
+    let tl = json(&api(&e, "GET", "/api/v1/timeline", Some(&token)).await);
+    let items = tl["items"].as_array().unwrap();
+    assert!(!items.is_empty());
+    assert!(items.iter().all(|it| it["library"] == "p1"), "{tl}");
+    let first = &items[0];
+    let thumb = format!("/{}", first["thumb"].as_str().unwrap());
+    assert_eq!(
+        api(&e, "GET", &thumb, Some(&token)).await.status,
+        StatusCode::OK
+    );
+    let full = format!("/{}", first["full"].as_str().unwrap());
+    assert_eq!(
+        api(&e, "GET", &full, Some(&token)).await.status,
+        StatusCode::OK
+    );
+    // A token never stands in for the same-site check on a change.
+    let id = first["id"].as_u64().unwrap();
+    let bearer = format!("Bearer {token}");
+    let r = req_with_body(
+        &e.app,
+        "POST",
+        &format!("/fav/{id}"),
+        None,
+        "back=",
+        &[
+            ("authorization", bearer.as_str()),
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "web change by token");
+    assert!(
+        !e.idx.favs("p1").unwrap().contains(&id),
+        "web change by token"
+    );
+
+    // The other library does not exist for p1.
+    for uri in [
+        "/api/v1/timeline?who=p2".to_string(),
+        "/api/v1/timeline?who=all".into(),
+        format!("/api/v1/items/{p2}"),
+        format!("/thumb/{p2}"),
+    ] {
+        let r = api(&e, "GET", &uri, Some(&token)).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{uri} visible to p1");
+    }
+    let r = api(&e, "PUT", &format!("/api/v1/items/{p2}/fav"), Some(&token)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(e.idx.favs("p1").unwrap().is_empty());
+
+    // Favourites through the API are the person's favourites.
+    let r = api(&e, "PUT", &format!("/api/v1/items/{id}/fav"), Some(&token)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(e.idx.favs("p1").unwrap().contains(&id));
+    let favs = json(&api(&e, "GET", "/api/v1/favourites", Some(&token)).await);
+    assert_eq!(favs["items"][0]["id"], id);
+    assert_eq!(favs["items"][0]["fav"], true);
+    let one = json(&api(&e, "GET", &format!("/api/v1/items/{id}"), Some(&token)).await);
+    assert_eq!(one["item"]["fav"], true);
+    let r = api(
+        &e,
+        "DELETE",
+        &format!("/api/v1/items/{id}/fav"),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(e.idx.favs("p1").unwrap().is_empty());
+
+    for uri in ["/api/v1/people", "/api/v1/albums", "/api/v1/search?q=2021"] {
+        let r = api(&e, "GET", uri, Some(&token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.body);
+    }
+    let found = json(&api(&e, "GET", "/api/v1/search?q=2021", Some(&token)).await);
+    assert!(found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|it| it["library"] == "p1"));
+
+    // Signing out ends the token.
+    let r = api(&e, "DELETE", "/api/v1/session", Some(&token)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = api(&e, "GET", "/api/v1/me", Some(&token)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+// rivet: verifies REQ-AUTH-004
+#[tokio::test]
+async fn an_app_login_for_a_stranger_or_another_client_gets_no_token() {
+    let e = env("http://localhost").await;
+    e.mock.lock().unwrap().sub = "nobody".into();
+    e.mock.lock().unwrap().email = "nobody@example.test".into();
+    assert_eq!(
+        app_login(&e, "app-nonce").await.status,
+        StatusCode::FORBIDDEN
+    );
+    // A token meant for the web client (azp) is not the app's.
+    let e = env("http://localhost").await;
+    {
+        let mut m = e.mock.lock().unwrap();
+        m.extra_audience = Some(PROJECT_ID.into());
+        m.azp = Some(CLIENT_ID.into());
+    }
+    assert_eq!(
+        app_login(&e, "app-nonce").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // With its own azp, the app signs in.
+    e.mock.lock().unwrap().azp = Some(APP_CLIENT_ID.into());
+    assert_eq!(app_login(&e, "app-nonce").await.status, StatusCode::OK);
 }

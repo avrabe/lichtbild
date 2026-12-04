@@ -80,6 +80,8 @@ pub struct AppState {
     pub timings: Arc<crate::timing::Timings>,
     /// The status page's counts, per set of libraries, for a minute.
     pub status_counts: Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, StatusCounts)>>>,
+    /// The name the server announces itself under (REQ-NET-001).
+    pub instance_name: Option<String>,
 }
 
 /// A search rebuild in the background that runs again, once, if asked
@@ -142,6 +144,7 @@ impl AppState {
             rebuild: Arc::new(Later::default()),
             best: Arc::new(crate::best::Best::default()),
             timings: Arc::new(crate::timing::Timings::default()),
+            instance_name: cfg.mdns.as_ref().map(|(n, _)| n.clone()),
             status_counts: Arc::default(),
             faces_on: cfg
                 .vision_dir
@@ -165,6 +168,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let base = state.base_path.clone();
     let app: Router<AppState> = Router::new()
+        .nest("/api/v1", crate::api::router())
         .route("/", get(home))
         .route("/t/{who}", get(timeline))
         .route("/v/{who}/{id}", get(viewer))
@@ -348,9 +352,33 @@ async fn require_login(st: &AppState, mut req: Request, next: Next) -> Response 
     };
     let path = req.uri().path();
     let rel = path.strip_prefix(st.base_path.as_str()).unwrap_or(path);
+    // The apps' API (REQ-API-001, REQ-AUTH-004): a Bearer token only, never
+    // the browser's cookie; asking for one answers 401, not a redirect.
+    if rel == "/api" || rel.starts_with("/api/") {
+        let open = rel == "/api/v1/info"
+            || (rel == "/api/v1/session" && req.method() == axum::http::Method::POST);
+        if open {
+            return next.run(req).await;
+        }
+        return match crate::api::bearer(req.headers()).and_then(|t| auth.session(&t)) {
+            Some(v) => {
+                req.extensions_mut().insert(v);
+                next.run(req).await
+            }
+            None => crate::api::error(StatusCode::UNAUTHORIZED, "sign in first"),
+        };
+    }
     let public = rel == "/healthz" || rel.starts_with("/static/") || rel.starts_with("/auth/");
     if public {
         return next.run(req).await;
+    }
+    // The apps load pictures and clips with their token (GET only: a
+    // token never stands in for the same-site check on a change).
+    if req.method() == axum::http::Method::GET {
+        if let Some(v) = crate::api::bearer(req.headers()).and_then(|t| auth.session(&t)) {
+            req.extensions_mut().insert(v);
+            return next.run(req).await;
+        }
     }
     if let Some(v) = session_cookie(req.headers()).and_then(|sid| auth.session(&sid)) {
         req.extensions_mut().insert(v);
@@ -488,7 +516,7 @@ async fn auth_callback(
             }
             r
         }
-        Err(LoginError::UnknownState) => notice(
+        Err(LoginError::UnknownState | LoginError::BadRequest(_)) => notice(
             &st,
             StatusCode::BAD_REQUEST,
             "This login has expired",
@@ -1426,6 +1454,51 @@ pub fn render_items(
     s
 }
 
+/// Months and the number of items each holds, for the date chooser.
+pub type Months = Vec<(String, u64)>;
+
+/// One page of a timeline as `me` sees it: one copy of each duplicate
+/// group, the best the viewer may see, and nothing this person hid
+/// (REQ-DUP-001, REQ-DUP-002); `before` is the (taken, id) cursor. With
+/// `with_months`, also what the date chooser counts (REQ-WEB-010).
+pub async fn timeline_data(
+    st: &AppState,
+    me: &str,
+    labels: Vec<String>,
+    before: Option<(String, u64)>,
+    kind: Option<bool>,
+    limit: usize,
+    with_months: bool,
+) -> anyhow::Result<(Vec<index::Item>, Months)> {
+    let idx = st.index.clone();
+    let dups = st.dups.clone();
+    let me = me.to_string();
+    tokio::task::spawn_blocking(move || {
+        let hidden = idx.hidden(&me)?;
+        let favs = idx.favs(&me)?;
+        let mut items = idx.timeline_where(
+            &labels,
+            before.as_ref().map(|(t, i)| (t.as_str(), *i)),
+            limit,
+            |id, rec| {
+                kind.is_none_or(|v| rec.video.is_some() == v)
+                    && dups.shown(id, &labels, &hidden).shown
+            },
+        )?;
+        for it in &mut items {
+            it.copies = dups.shown(it.id, &labels, &hidden).copies;
+            it.fav = favs.contains(&it.id);
+        }
+        let months = if with_months {
+            idx.months_where(&labels, |id| dups.shown(id, &labels, &hidden).shown, kind)?
+        } else {
+            Vec::new()
+        };
+        anyhow::Ok((items, months))
+    })
+    .await?
+}
+
 async fn timeline(
     State(st): State<AppState>,
     Extension(viewer): Extension<Viewer>,
@@ -1446,8 +1519,6 @@ async fn timeline(
         },
     };
     let full_page = !headers.contains_key("hx-request");
-    let idx = st.index.clone();
-    let dups = st.dups.clone();
     let me = person(&viewer);
     let (kind, kq) = kind_filter(cur.kind.as_deref());
     // A continuation carries before/id; a jump carries from (id 0 sorts
@@ -1457,36 +1528,18 @@ async fn timeline(
         .clone()
         .zip(cur.id)
         .or_else(|| from_bound.clone().map(|b| (b, 0)));
-    let res = tokio::task::spawn_blocking(move || {
-        // One copy of each duplicate group, the best the viewer may see,
-        // and nothing this person hid (REQ-DUP-001, REQ-DUP-002).
-        let hidden = idx.hidden(&me)?;
-        let favs = idx.favs(&me)?;
-        let mut items = idx.timeline_where(
-            &labels,
-            before.as_ref().map(|(t, i)| (t.as_str(), *i)),
-            PAGE_SIZE as usize + 1,
-            |id, rec| {
-                kind.is_none_or(|v| rec.video.is_some() == v)
-                    && dups.shown(id, &labels, &hidden).shown
-            },
-        )?;
-        for it in &mut items {
-            it.copies = dups.shown(it.id, &labels, &hidden).copies;
-            it.fav = favs.contains(&it.id);
-        }
-        // The chooser counts what this timeline shows (REQ-WEB-010).
-        let months = if full_page {
-            idx.months_where(&labels, |id| dups.shown(id, &labels, &hidden).shown, kind)?
-        } else {
-            Vec::new()
-        };
-        anyhow::Ok((items, months))
-    })
+    let res = timeline_data(
+        &st,
+        &me,
+        labels,
+        before,
+        kind,
+        PAGE_SIZE as usize + 1,
+        full_page,
+    )
     .await;
     let (mut items, months) = match res {
-        Ok(Ok(i)) => i,
-        Ok(Err(e)) => return internal(e),
+        Ok(i) => i,
         Err(e) => return internal(e),
     };
     let more = items.len() > PAGE_SIZE as usize;
@@ -2681,36 +2734,36 @@ async fn suggest(
 
 /// GET /search?q=: one search box over transcripts, places, dates and
 /// names (REQ-SEARCH-001), in the viewer's libraries only.
-async fn search(
-    State(st): State<AppState>,
-    Extension(viewer): Extension<Viewer>,
-    Query(sq): Query<SearchQuery>,
-) -> Response {
-    let q: String = sq.q.unwrap_or_default().chars().take(200).collect();
-    // Without `who`, every library the viewer may see; result links open
-    // the merged timeline, or the single one when there is only one.
-    let explicit_who = sq.who.clone();
-    let who = match sq.who {
-        Some(w) => w,
-        None if viewer.labels.len() == 1 => viewer.labels[0].clone(),
-        None => "all".to_string(),
-    };
-    let Some(labels) = scope(&viewer, &who) else {
-        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
-    };
+/// What a search asks for: the favourites page, a person's page, or
+/// results.
+pub enum Searched {
+    Favourites,
+    Person(u64),
+    Found(Found),
+}
+
+/// Search `labels` as `viewer` sees them (REQ-SEARCH-001): words, names
+/// (REQ-FACE-003), favourites (REQ-WEB-016) and pictures that show what the
+/// words describe (REQ-SEE-002).
+pub async fn search_data(
+    st: &AppState,
+    viewer: &Viewer,
+    q: &str,
+    labels: Vec<String>,
+    kind: Option<bool>,
+) -> anyhow::Result<Searched> {
     let idx = st.index.clone();
     let sx = st.search.clone();
     let places = st.places.clone();
     let positions = st.positions.clone();
     let dups = st.dups.clone();
-    let me = person(&viewer);
-    let (kind, _) = kind_filter(sq.kind.as_deref());
+    let me = person(viewer);
     // "Favoriten" or "♥" asks for the viewer's favourites (REQ-WEB-016):
     // the other words are searched, then only favourites are kept; alone,
     // it is the Favourites page.
-    let (q2, fav_only) = crate::search::split_fav(&q);
+    let (q2, fav_only) = crate::search::split_fav(q);
     if fav_only && q2.is_empty() {
-        return Redirect::to(&format!("{}/favourites", st.base_path)).into_response();
+        return Ok(Searched::Favourites);
     }
     // A person's name asks for their photos (REQ-FACE-003): only names
     // of people the viewer has photos of; the other words are searched
@@ -2751,14 +2804,10 @@ async fn search(
         })
         .await
     };
-    let (q2, of) = match of {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => return internal(e),
-        Err(e) => return internal(e),
-    };
+    let (q2, of) = of??;
     if let Some((pid, _)) = &of {
         if q2.is_empty() {
-            return Redirect::to(&format!("{}/person/{pid}", st.base_path)).into_response();
+            return Ok(Searched::Person(*pid));
         }
     }
     let space = st.vision_on.then(|| st.space.clone());
@@ -2906,9 +2955,35 @@ async fn search(
         Ok((out, looks, narrow))
     })
     .await;
-    let (hits, looks, narrow) = match res {
-        Ok(Ok(h)) => h,
-        Ok(Err(e)) => return internal(e),
+    Ok(Searched::Found(res??))
+}
+
+async fn search(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    Query(sq): Query<SearchQuery>,
+) -> Response {
+    let q: String = sq.q.unwrap_or_default().chars().take(200).collect();
+    // Without `who`, every library the viewer may see; result links open
+    // the merged timeline, or the single one when there is only one.
+    let explicit_who = sq.who.clone();
+    let who = match sq.who {
+        Some(w) => w,
+        None if viewer.labels.len() == 1 => viewer.labels[0].clone(),
+        None => "all".to_string(),
+    };
+    let Some(labels) = scope(&viewer, &who) else {
+        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
+    };
+    let (kind, _) = kind_filter(sq.kind.as_deref());
+    let (hits, looks, narrow) = match search_data(&st, &viewer, &q, labels, kind).await {
+        Ok(Searched::Found(f)) => f,
+        Ok(Searched::Favourites) => {
+            return Redirect::to(&format!("{}/favourites", st.base_path)).into_response()
+        }
+        Ok(Searched::Person(pid)) => {
+            return Redirect::to(&format!("{}/person/{pid}", st.base_path)).into_response()
+        }
         Err(e) => return internal(e),
     };
     let body = format!(
@@ -3313,7 +3388,7 @@ fn seen_album(idx: &index::Index, id: u64, me: &str) -> anyhow::Result<Option<in
 }
 
 /// The timeline to link pictures into: the viewer's one library, or all.
-fn default_who(viewer: &Viewer) -> String {
+pub fn default_who(viewer: &Viewer) -> String {
     if viewer.labels.len() == 1 {
         viewer.labels[0].clone()
     } else {
@@ -3353,15 +3428,16 @@ async fn albums_of(st: &AppState, me: String) -> Vec<(u64, index::Album)> {
         .unwrap_or_default()
 }
 
-/// GET /albums: this person's albums, newest first, each with its cover
-/// and count, and a field to make a new one.
-async fn albums_page(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+/// An album, how many of its pictures the viewer may see, and its cover
+/// (the newest with a thumbnail: id and content hash).
+pub type AlbumRow = (u64, index::Album, usize, Option<(u64, String)>);
+
+/// The viewer's albums and those shared with them (REQ-WEB-017).
+pub async fn albums_data(st: &AppState, viewer: &Viewer) -> anyhow::Result<Vec<AlbumRow>> {
     let idx = st.index.clone();
-    let me = person(&viewer);
-    let me2 = me.clone();
+    let me = person(viewer);
     let labels = viewer.labels.clone();
-    type Row = (u64, index::Album, usize, Option<(u64, String)>);
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Row>> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<AlbumRow>> {
         let hidden = idx.hidden(&me)?;
         let mut out = Vec::new();
         let mut all = idx.albums(&me)?;
@@ -3391,10 +3467,15 @@ async fn albums_page(State(st): State<AppState>, Extension(viewer): Extension<Vi
         }
         Ok(out)
     })
-    .await;
-    let rows = match res {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+/// GET /albums: this person's albums, newest first, each with its cover
+/// and count, and a field to make a new one.
+async fn albums_page(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let me2 = person(&viewer);
+    let rows = match albums_data(&st, &viewer).await {
+        Ok(r) => r,
         Err(e) => return internal(e),
     };
     let mut body = String::from(
@@ -3663,22 +3744,18 @@ async fn album_delete(
     }
 }
 
-/// GET /album/{id}: the album's pictures the viewer may see, newest
-/// first, without the hidden ones, with its slideshow, renaming and
-/// deleting.
-async fn album_page(
-    State(st): State<AppState>,
-    Extension(viewer): Extension<Viewer>,
-    UrlPath(album): UrlPath<u64>,
-) -> Response {
-    let who = default_who(&viewer);
-    let Some(labels) = scope(&viewer, &who) else {
-        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
-    };
+/// An album the viewer may open, its pictures in `labels` (at most
+/// SET_MAX) and how many there are; None when it is not theirs or shared.
+pub async fn album_data(
+    st: &AppState,
+    viewer: &Viewer,
+    album: u64,
+    labels: Vec<String>,
+) -> anyhow::Result<Option<(index::Album, Vec<index::Item>, usize)>> {
     let idx = st.index.clone();
     let dups = st.dups.clone();
-    let me = person(&viewer);
-    let res = tokio::task::spawn_blocking(
+    let me = person(viewer);
+    tokio::task::spawn_blocking(
         move || -> anyhow::Result<Option<(index::Album, Vec<index::Item>, usize)>> {
             let Some(a) = seen_album(&idx, album, &me)? else {
                 return Ok(None);
@@ -3700,11 +3777,24 @@ async fn album_page(
             Ok(Some((a, items, total)))
         },
     )
-    .await;
-    let (a, items, total) = match res {
-        Ok(Ok(Some(x))) => x,
-        Ok(Ok(None)) => return (StatusCode::NOT_FOUND, "no such album").into_response(),
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+/// GET /album/{id}: the album's pictures the viewer may see, newest
+/// first, without the hidden ones, with its slideshow, renaming and
+/// deleting.
+async fn album_page(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+    UrlPath(album): UrlPath<u64>,
+) -> Response {
+    let who = default_who(&viewer);
+    let Some(labels) = scope(&viewer, &who) else {
+        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
+    };
+    let (a, items, total) = match album_data(&st, &viewer, album, labels).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return (StatusCode::NOT_FOUND, "no such album").into_response(),
         Err(e) => return internal(e),
     };
     let ones = vec![1; items.len()];
@@ -3751,22 +3841,17 @@ async fn album_page(
 
 /// GET /favourites: this person's favourites in the libraries they may
 /// see, newest first, as a timeline (REQ-WEB-016).
-async fn favourites_page(
-    State(st): State<AppState>,
-    Extension(viewer): Extension<Viewer>,
-) -> Response {
-    let who = if viewer.labels.len() == 1 {
-        viewer.labels[0].clone()
-    } else {
-        "all".to_string()
-    };
-    let Some(labels) = scope(&viewer, &who) else {
-        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
-    };
+/// The favourites `me` may see in `labels` (REQ-WEB-016), at most
+/// SET_MAX, and how many there are.
+pub async fn favourites_data(
+    st: &AppState,
+    me: &str,
+    labels: Vec<String>,
+) -> anyhow::Result<(Vec<index::Item>, usize)> {
     let idx = st.index.clone();
     let dups = st.dups.clone();
-    let me = person(&viewer);
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<index::Item>, usize)> {
+    let me = me.to_string();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<index::Item>, usize)> {
         let favs = idx.favs(&me)?;
         if favs.is_empty() {
             return Ok((Vec::new(), 0));
@@ -3782,10 +3867,23 @@ async fn favourites_page(
         }
         Ok((items, total))
     })
-    .await;
-    let (items, total) = match res {
-        Ok(Ok(i)) => i,
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+async fn favourites_page(
+    State(st): State<AppState>,
+    Extension(viewer): Extension<Viewer>,
+) -> Response {
+    let who = if viewer.labels.len() == 1 {
+        viewer.labels[0].clone()
+    } else {
+        "all".to_string()
+    };
+    let Some(labels) = scope(&viewer, &who) else {
+        return (StatusCode::NOT_FOUND, "no such timeline").into_response();
+    };
+    let (items, total) = match favourites_data(&st, &person(&viewer), labels).await {
+        Ok(i) => i,
         Err(e) => return internal(e),
     };
     // Each favourite is its own choice: no series folding here.
@@ -6071,14 +6169,18 @@ fn faces_note(st: &AppState) -> String {
     }
 }
 
-async fn people_page(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+/// A tile on the People page: link, name, photos, cover face (item, face).
+pub type Tile = (String, String, usize, Option<(u64, u32)>);
+/// Named people, groups to name, faces seen once, hidden people.
+pub type PeopleTiles = (Vec<Tile>, Vec<Tile>, usize, Vec<Tile>);
+
+/// The People page's tiles for `viewer` (REQ-FACE-002): only faces in
+/// photos they may see; the people who matter most first (REQ-FACE-004).
+pub async fn people_data(st: &AppState, viewer: &Viewer) -> anyhow::Result<PeopleTiles> {
     let (idx, people) = (st.index.clone(), st.people.clone());
-    let me = person(&viewer);
+    let me = person(viewer);
     let labels = viewer.labels.clone();
-    type Tile = (String, String, usize, Option<(u64, u32)>);
-    // Named, groups to name, faces seen once, hidden.
-    type PeopleTiles = (Vec<Tile>, Vec<Tile>, usize, Vec<Tile>);
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<PeopleTiles> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<PeopleTiles> {
         let hidden = idx.hidden(&me)?;
         let seen = seen_faces(&idx, &people, &labels, &hidden)?;
         let all = idx.people()?;
@@ -6162,10 +6264,12 @@ async fn people_page(State(st): State<AppState>, Extension(viewer): Extension<Vi
         groups.truncate(GROUPS_MAX);
         Ok((named, groups, singles, put_away))
     })
-    .await;
-    let (named, groups, singles, put_away) = match res {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => return internal(e),
+    .await?
+}
+
+async fn people_page(State(st): State<AppState>, Extension(viewer): Extension<Viewer>) -> Response {
+    let (named, groups, singles, put_away) = match people_data(&st, &viewer).await {
+        Ok(x) => x,
         Err(e) => return internal(e),
     };
     let mut body = String::from("<h1>People</h1>");
@@ -6217,7 +6321,7 @@ async fn people_page(State(st): State<AppState>, Extension(viewer): Extension<Vi
 }
 
 /// The photos holding faces of `who` that the viewer may see, as items.
-fn photos_of(
+pub(crate) fn photos_of(
     idx: &index::Index,
     people: &crate::people::People,
     labels: &[String],

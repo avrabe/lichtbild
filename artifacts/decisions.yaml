@@ -910,3 +910,37 @@ artifacts:
         target: REQ-STORY-001
       - type: satisfies
         target: REQ-STORY-002
+
+  - id: DD-029
+    type: design-decision
+    title: Native phone apps that hand their login code to the server
+    status: implemented
+    release: v0.13.0
+    description: >
+      Owner choices 2026-12-04: native apps per platform (Kotlin and
+      Jetpack Compose with Material 3 first, SwiftUI later), in this
+      repository, signing in through a native app client at the house's
+      OIDC provider.
+    fields:
+      decision: >
+        The app runs the authorization request (PKCE S256, nonce, state) in
+        the system browser and posts the code with its verifier and nonce
+        to the server. The server exchanges it as the app's public client,
+        verifies the ID token with the code it already uses for the web
+        login, and issues an opaque token stored like a web session.
+        Discovery is mDNS (_lichtbild._tcp) with a remembered server list
+        and a typed address as fallbacks.
+      rationale: >
+        Token verification stays in one audited place on the server; the
+        app holds no provider tokens, only a token the server can end; the
+        same session store keeps people signed in across restarts. mDNS
+        does not cross a VPN, so the app remembers where it signed in.
+      alternatives: >
+        Verifying provider access tokens on every request (needs JWT access
+        tokens or introspection with a secret per request); handing the web
+        login's cookie to the app through a link (a custom flow); one
+        cross-platform UI toolkit (does not look like either platform's
+        current design).
+    links:
+      - type: satisfies
+        target: REQ-AUTH-004

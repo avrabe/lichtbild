@@ -2,6 +2,7 @@
 //! server-rendered timeline. See docs/BRIEF.md and artifacts/ for the
 //! requirements and the hazards each module guards against.
 
+pub mod api;
 pub mod auth;
 pub mod best;
 pub mod config;
@@ -14,6 +15,7 @@ pub mod fixes;
 pub mod index;
 pub mod live;
 pub mod map;
+pub mod mdns;
 pub mod media;
 pub mod nav;
 pub mod objects;

@@ -19,6 +19,15 @@ use openidconnect::{
 };
 use serde::Deserialize;
 
+type Client = CoreClient<
+    openidconnect::EndpointSet,
+    openidconnect::EndpointNotSet,
+    openidconnect::EndpointNotSet,
+    openidconnect::EndpointNotSet,
+    openidconnect::EndpointMaybeSet,
+    openidconnect::EndpointMaybeSet,
+>;
+
 /// One person: which library is theirs, how the provider names them, and
 /// which other libraries they may see (owner decision: own only unless
 /// granted here).
@@ -44,6 +53,26 @@ pub struct OidcSettings {
     pub trusted_audiences: Vec<String>,
     /// External base URL, e.g. https://host/lichtbild (no trailing slash).
     pub public_url: String,
+    /// The phone apps' login (REQ-AUTH-004); None: the apps cannot sign in.
+    pub app: Option<AppLogin>,
+}
+
+/// The phone apps sign in at the provider as a native app (PKCE, no
+/// secret) and hand the code to the server, which exchanges it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLogin {
+    pub client_id: String,
+    pub redirect_uri: String,
+}
+
+/// Where the provider sends the app back to, unless configured otherwise.
+pub const APP_REDIRECT: &str = "eu.pulseengine.lichtbild:/auth";
+
+/// Which client a code was issued to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Web,
+    App,
 }
 
 /// Who is looking: the libraries they may see. Without login configured
@@ -259,28 +288,30 @@ impl Auth {
         Ok(())
     }
 
-    fn client(
-        &self,
-        md: CoreProviderMetadata,
-    ) -> Result<
-        CoreClient<
-            openidconnect::EndpointSet,
-            openidconnect::EndpointNotSet,
-            openidconnect::EndpointNotSet,
-            openidconnect::EndpointNotSet,
-            openidconnect::EndpointMaybeSet,
-            openidconnect::EndpointMaybeSet,
-        >,
-    > {
-        Ok(CoreClient::from_provider_metadata(
-            md,
-            ClientId::new(self.settings.client_id.clone()),
-            Some(ClientSecret::new(self.secret.clone())),
+    fn client(&self, md: CoreProviderMetadata) -> Result<Client> {
+        self.client_of(md, Which::Web)
+    }
+
+    fn client_of(&self, md: CoreProviderMetadata, which: Which) -> Result<Client> {
+        let (id, secret, redirect) = match which {
+            Which::Web => (
+                self.settings.client_id.clone(),
+                Some(ClientSecret::new(self.secret.clone())),
+                format!("{}/auth/callback", self.settings.public_url),
+            ),
+            Which::App => {
+                let a = self
+                    .settings
+                    .app
+                    .as_ref()
+                    .context("no app login configured")?;
+                (a.client_id.clone(), None, a.redirect_uri.clone())
+            }
+        };
+        Ok(
+            CoreClient::from_provider_metadata(md, ClientId::new(id), secret)
+                .set_redirect_uri(RedirectUrl::new(redirect)?),
         )
-        .set_redirect_uri(RedirectUrl::new(format!(
-            "{}/auth/callback",
-            self.settings.public_url
-        ))?))
     }
 
     /// Start a login: the provider URL to redirect the browser to, and the
@@ -352,15 +383,92 @@ impl Auth {
                 .filter(|v| v.created.elapsed() < PENDING_TTL)
                 .ok_or(LoginError::UnknownState)?
         };
+        let (sid, _) = self
+            .exchange(Which::Web, code, pending.verifier, &pending.nonce)
+            .await?;
+        Ok((sid, pending.next))
+    }
+
+    /// The app login's settings, for GET /api/v1/info.
+    pub fn app_login(&self) -> Option<(&str, &AppLogin)> {
+        self.settings
+            .app
+            .as_ref()
+            .map(|a| (self.settings.issuer.as_str(), a))
+    }
+
+    /// Finish a phone app's login (REQ-AUTH-004): the app ran the
+    /// authorization request itself (PKCE) and hands over the code, its
+    /// verifier and the nonce it sent. Returns the API token, the person's
+    /// name and when the token expires (Unix seconds).
+    pub async fn app_session(
+        &self,
+        code: &str,
+        verifier: &str,
+        nonce: &str,
+    ) -> Result<(String, String, u64), LoginError> {
+        if self.settings.app.is_none() {
+            return Err(LoginError::Provider(anyhow::anyhow!(
+                "no app login configured"
+            )));
+        }
+        // RFC 7636 4.1: 43 to 128 unreserved characters.
+        let unreserved = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~');
+        if !(43..=128).contains(&verifier.len()) || !verifier.chars().all(unreserved) {
+            return Err(LoginError::BadRequest("code_verifier"));
+        }
+        if code.is_empty() || code.len() > 2048 || code.chars().any(|c| c.is_control()) {
+            return Err(LoginError::BadRequest("code"));
+        }
+        if nonce.is_empty() || nonce.len() > 256 || nonce.chars().any(|c| c.is_control()) {
+            return Err(LoginError::BadRequest("nonce"));
+        }
+        let (sid, viewer) = self
+            .exchange(
+                Which::App,
+                code,
+                PkceCodeVerifier::new(verifier.to_string()),
+                &Nonce::new(nonce.to_string()),
+            )
+            .await?;
+        Ok((
+            sid,
+            viewer.name.unwrap_or_default(),
+            unix_now() + SESSION_TTL.as_secs(),
+        ))
+    }
+
+    /// Exchange a code issued to `which`, verify the ID token, map the
+    /// identity to a person and start a session for them.
+    async fn exchange(
+        &self,
+        which: Which,
+        code: &str,
+        verifier: PkceCodeVerifier,
+        nonce: &Nonce,
+    ) -> Result<(String, Viewer), LoginError> {
+        let client_id = match which {
+            Which::Web => self.settings.client_id.clone(),
+            Which::App => self
+                .settings
+                .app
+                .as_ref()
+                .map(|a| a.client_id.clone())
+                .unwrap_or_default(),
+        };
         let md = self.metadata(false).await.map_err(LoginError::Provider)?;
-        let client = self.client(md).map_err(LoginError::Provider)?;
+        let client = self.client_of(md, which).map_err(LoginError::Provider)?;
         let token = client
             .exchange_code(AuthorizationCode::new(code.to_string()))
             .map_err(|e| LoginError::Provider(e.into()))?
-            .set_pkce_verifier(pending.verifier)
+            .set_pkce_verifier(verifier)
             .request_async(&self.http)
             .await
-            .map_err(|e| LoginError::Provider(anyhow::anyhow!("token exchange: {e}")))?;
+            .map_err(|e| match which {
+                // A code the provider refuses is the app's fault, not ours.
+                Which::App => LoginError::InvalidToken(format!("token exchange: {e}")),
+                Which::Web => LoginError::Provider(anyhow::anyhow!("token exchange: {e}")),
+            })?;
         let _ = token.access_token();
         let id_token = token
             .id_token()
@@ -371,12 +479,12 @@ impl Auth {
         let verifier = client
             .id_token_verifier()
             .set_other_audience_verifier_fn(move |a| trusted.iter().any(|t| t == a.as_str()));
-        let first = id_token.claims(&verifier, &pending.nonce).cloned();
+        let first = id_token.claims(&verifier, nonce).cloned();
         let claims = match first {
             Ok(c) => c,
             Err(_) => {
                 let md = self.metadata(true).await.map_err(LoginError::Provider)?;
-                let fresh = self.client(md).map_err(LoginError::Provider)?;
+                let fresh = self.client_of(md, which).map_err(LoginError::Provider)?;
                 let trusted = self.settings.trusted_audiences.clone();
                 let verifier = fresh
                     .id_token_verifier()
@@ -384,7 +492,7 @@ impl Auth {
                         trusted.iter().any(|t| t == a.as_str())
                     });
                 id_token
-                    .claims(&verifier, &pending.nonce)
+                    .claims(&verifier, nonce)
                     .map_err(|e| LoginError::InvalidToken(e.to_string()))?
                     .clone()
             }
@@ -392,7 +500,7 @@ impl Auth {
         check_authorized_party(
             claims.audiences().len(),
             claims.authorized_party().map(|a| a.as_str()),
-            &self.settings.client_id,
+            &client_id,
         )
         .map_err(LoginError::InvalidToken)?;
         let subject = claims.subject().as_str().to_string();
@@ -430,11 +538,11 @@ impl Auth {
         s.insert(
             sid.clone(),
             Session {
-                viewer,
+                viewer: viewer.clone(),
                 expires: Instant::now() + SESSION_TTL,
             },
         );
-        Ok((sid, pending.next))
+        Ok((sid, viewer))
     }
 
     /// The person this identity is: by subject; by verified email only for
@@ -551,6 +659,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[derive(Debug)]
 pub enum LoginError {
+    /// A malformed request from the app (the field named).
+    BadRequest(&'static str),
     /// The state is unknown or expired (a replayed or stale callback).
     UnknownState,
     /// The provider could not be reached or answered wrongly.

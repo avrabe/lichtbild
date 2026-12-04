@@ -2007,3 +2007,48 @@ artifacts:
     links:
       - type: verifies
         target: REQ-FACE-008
+
+  - id: VER-142
+    type: verification
+    title: The app signs in with its code and sees through the API exactly the person's libraries
+    status: draft
+    fields:
+      method: automated-test
+      test-name: "the_app_signs_in_and_sees_what_the_person_sees (tests/auth.rs), api::tests (src/api.rs)"
+      test-location: tests/auth.rs
+      steps:
+        - run: "cargo test --test auth the_app_signs_in_and_sees_what_the_person_sees"
+        - run: "cargo test --lib api::"
+    links:
+      - type: verifies
+        target: REQ-API-001
+      - type: verifies
+        target: REQ-AUTH-004
+
+  - id: VER-143
+    type: verification
+    title: A stranger or a code issued to another client gets no app token
+    status: draft
+    fields:
+      method: automated-test
+      test-name: "an_app_login_for_a_stranger_or_another_client_gets_no_token (tests/auth.rs)"
+      test-location: tests/auth.rs
+      steps:
+        - run: "cargo test --test auth an_app_login_for_a_stranger_or_another_client_gets_no_token"
+    links:
+      - type: verifies
+        target: REQ-AUTH-004
+
+  - id: VER-144
+    type: verification
+    title: The announcement points to the public URL with the API version
+    status: draft
+    fields:
+      method: automated-test
+      test-name: "mdns::tests (src/mdns.rs)"
+      test-location: src/mdns.rs
+      steps:
+        - run: "cargo test --lib mdns::"
+    links:
+      - type: verifies
+        target: REQ-NET-001

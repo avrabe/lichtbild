@@ -77,6 +77,9 @@ pub struct Config {
     /// The world map's PMTiles file and glyph/sprite directory
     /// (REQ-MAP-001); canonical paths, each optional.
     pub map: MapFiles,
+    /// Announce on the local network (REQ-NET-001): the instance name and
+    /// the external base URL it points to.
+    pub mdns: Option<(String, String)>,
 }
 
 /// The OIDC block of the TOML file.
@@ -89,6 +92,11 @@ pub struct OidcFile {
     pub ca_file: Option<PathBuf>,
     #[serde(default)]
     pub trusted_audiences: Vec<String>,
+    /// The phone apps' client id at the provider, a native app with PKCE
+    /// and no secret (REQ-AUTH-004).
+    pub app_client_id: Option<String>,
+    /// Where the provider sends the phone app back to.
+    pub app_redirect: Option<String>,
 }
 
 /// Paths of the GeoNames dumps; only `cities` is required to enable names.
@@ -163,6 +171,7 @@ struct FileConfig {
     #[serde(default)]
     map: MapFiles,
     public_url: Option<String>,
+    mdns: Option<String>,
     #[serde(default)]
     oidc: OidcFile,
     #[serde(default)]
@@ -196,6 +205,9 @@ pub struct Settings {
     /// LICHTBILD_NAV (the nav v1 file) and LICHTBILD_NAV_SELF (this app's id).
     pub nav_file: Option<PathBuf>,
     pub nav_self: Option<String>,
+    /// LICHTBILD_MDNS: announce the server on the local network under this
+    /// name (REQ-NET-001).
+    pub mdns: Option<String>,
 }
 
 impl Settings {
@@ -271,6 +283,15 @@ impl Settings {
                 .map(|a| a.trim().to_string())
                 .filter(|a| !a.is_empty())
                 .collect();
+        }
+        if let Some(v) = get("LICHTBILD_OIDC_APP_CLIENT_ID") {
+            s.oidc.app_client_id = Some(v);
+        }
+        if let Some(v) = get("LICHTBILD_OIDC_APP_REDIRECT") {
+            s.oidc.app_redirect = Some(v);
+        }
+        if let Some(v) = get("LICHTBILD_MDNS") {
+            s.mdns = Some(v);
         }
         if let Some(v) = get("LICHTBILD_WHISPER_DIR") {
             s.transcribe.model_dir = Some(PathBuf::from(v));
@@ -350,6 +371,9 @@ impl Settings {
         if !f.oidc.trusted_audiences.is_empty() {
             o.trusted_audiences = f.oidc.trusted_audiences;
         }
+        o.app_client_id = f.oidc.app_client_id.or(o.app_client_id.take());
+        o.app_redirect = f.oidc.app_redirect.or(o.app_redirect.take());
+        self.mdns = f.mdns.or(self.mdns.take());
         if !f.people.is_empty() {
             self.people = f.people;
         }
@@ -411,47 +435,58 @@ impl Settings {
         check_overlap(&roots, &data_dir)?;
 
         let base_path = parse_base_path(self.base_path.as_deref())?;
-        let oidc = match &self.oidc.issuer {
-            None => {
-                if !self.people.is_empty() {
-                    bail!("[[people]] is set but LICHTBILD_OIDC_ISSUER is not");
+        let oidc =
+            match &self.oidc.issuer {
+                None => {
+                    if !self.people.is_empty() {
+                        bail!("[[people]] is set but LICHTBILD_OIDC_ISSUER is not");
+                    }
+                    None
                 }
-                None
-            }
-            Some(issuer) => {
-                let public_url = self
-                    .public_url
-                    .clone()
-                    .context("LICHTBILD_OIDC_ISSUER needs LICHTBILD_PUBLIC_URL")?;
-                let public_url = public_url.trim_end_matches('/').to_string();
-                let path_ok = public_url
-                    .split_once("://")
-                    .map(|(_, rest)| rest.find('/').map_or("", |i| &rest[i..]))
-                    .is_some_and(|p| p == base_path);
-                if !path_ok {
-                    bail!("LICHTBILD_PUBLIC_URL must end with the base path {base_path:?}");
-                }
-                if self.people.is_empty() {
-                    bail!("login is configured but no [[people]] are");
-                }
-                Some(crate::auth::OidcSettings {
-                    issuer: issuer.clone(),
-                    client_id: self
-                        .oidc
-                        .client_id
+                Some(issuer) => {
+                    let public_url = self
+                        .public_url
                         .clone()
-                        .context("LICHTBILD_OIDC_CLIENT_ID")?,
-                    client_secret_file: self
-                        .oidc
-                        .client_secret_file
-                        .clone()
-                        .context("LICHTBILD_OIDC_CLIENT_SECRET_FILE")?,
-                    ca_file: self.oidc.ca_file.clone(),
-                    trusted_audiences: self.oidc.trusted_audiences.clone(),
-                    public_url,
-                })
-            }
-        };
+                        .context("LICHTBILD_OIDC_ISSUER needs LICHTBILD_PUBLIC_URL")?;
+                    let public_url = public_url.trim_end_matches('/').to_string();
+                    let path_ok = public_url
+                        .split_once("://")
+                        .map(|(_, rest)| rest.find('/').map_or("", |i| &rest[i..]))
+                        .is_some_and(|p| p == base_path);
+                    if !path_ok {
+                        bail!("LICHTBILD_PUBLIC_URL must end with the base path {base_path:?}");
+                    }
+                    if self.people.is_empty() {
+                        bail!("login is configured but no [[people]] are");
+                    }
+                    Some(crate::auth::OidcSettings {
+                        issuer: issuer.clone(),
+                        client_id: self
+                            .oidc
+                            .client_id
+                            .clone()
+                            .context("LICHTBILD_OIDC_CLIENT_ID")?,
+                        client_secret_file: self
+                            .oidc
+                            .client_secret_file
+                            .clone()
+                            .context("LICHTBILD_OIDC_CLIENT_SECRET_FILE")?,
+                        ca_file: self.oidc.ca_file.clone(),
+                        trusted_audiences: self.oidc.trusted_audiences.clone(),
+                        app: self.oidc.app_client_id.clone().map(|client_id| {
+                            crate::auth::AppLogin {
+                                client_id,
+                                redirect_uri: self
+                                    .oidc
+                                    .app_redirect
+                                    .clone()
+                                    .unwrap_or_else(|| crate::auth::APP_REDIRECT.to_string()),
+                            }
+                        }),
+                        public_url,
+                    })
+                }
+            };
         let listen: SocketAddr = self
             .listen
             .as_deref()
@@ -497,6 +532,17 @@ impl Settings {
             people: self.people,
             nav_html: nav_html(self.nav_file.as_deref(), self.nav_self.as_deref())?,
             map: crate::map::check_files(&self.map)?,
+            mdns: match &self.mdns {
+                None => None,
+                Some(name) => Some((
+                    name.clone(),
+                    self.public_url
+                        .clone()
+                        .context("LICHTBILD_MDNS needs LICHTBILD_PUBLIC_URL")?
+                        .trim_end_matches('/')
+                        .to_string(),
+                )),
+            },
         })
     }
 }
