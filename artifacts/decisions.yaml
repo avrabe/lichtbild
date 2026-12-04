@@ -944,3 +944,33 @@ artifacts:
     links:
       - type: satisfies
         target: REQ-AUTH-004
+
+  - id: DD-030
+    type: design-decision
+    title: The Android app asks for local network access instead of using the device picker
+    status: implemented
+    release: v0.13.0
+    description: >
+      Android 17 blocks traffic to local network addresses for apps that
+      target it until the person grants ACCESS_LOCAL_NETWORK (the nearby
+      devices group). Measured on the API 37 emulator: without it a
+      connection to a private address fails and NSD discovery opens a
+      system device picker.
+    fields:
+      decision: >
+        The app declares ACCESS_LOCAL_NETWORK, asks for it once on the
+        server screen, runs discovery only once it is granted, and shows
+        why it is needed with a way to grant it later (again, or in the
+        system settings when the system no longer asks).
+      rationale: >
+        The house server is reached on a private address both at home and
+        over the VPN; the picker grants one device found by discovery and
+        cannot cover a remembered server reached through the VPN, and the
+        announced URL may name another host than the one that answers.
+      alternatives: >
+        DiscoveryRequest.FLAG_SHOW_PICKER (one device, home network only);
+        targeting SDK 36 to keep implicit access (stops working when the
+        target level is raised, and the store requires recent targets).
+    links:
+      - type: satisfies
+        target: REQ-APP-001

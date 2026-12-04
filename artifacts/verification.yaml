@@ -2053,3 +2053,17 @@ artifacts:
     links:
       - type: verifies
         target: REQ-NET-001
+
+  - id: VER-145
+    type: verification
+    title: The Android app's API client, address handling and announcement parsing hold, and lint is clean
+    status: draft
+    fields:
+      method: automated-test
+      test-name: "ApiTest (apps/android/app/src/test)"
+      test-location: apps/android/app/src/test/java/eu/pulseengine/lichtbild/data/ApiTest.kt
+      steps:
+        - run: "cd apps/android && ./gradlew testDebugUnitTest lintDebug assembleRelease"
+    links:
+      - type: verifies
+        target: REQ-APP-001

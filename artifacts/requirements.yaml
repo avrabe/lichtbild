@@ -1725,7 +1725,7 @@ artifacts:
   - id: REQ-APP-001
     type: requirement
     title: An Android app shows the house's photos to each person
-    status: draft
+    status: implemented
     release: v0.13.0
     description: >
       A native Android app (Kotlin, Jetpack Compose, Material 3) finds
@@ -1734,6 +1734,9 @@ artifacts:
       address, signs in at the house provider, and shows the timeline, a
       photo and video viewer, favourites, search, people and albums
       through the JSON API. The token is kept in the Android Keystore.
+      From Android 17 on it asks for local network access, without which
+      neither discovery nor a home or VPN address works, and explains
+      what is missing when it is refused.
     fields:
       priority: must
       category: functional
