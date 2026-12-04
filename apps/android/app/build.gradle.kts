@@ -1,8 +1,22 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// The release key stays outside the repo: a properties file with storeFile,
+// storePassword, keyAlias and keyPassword, at LICHTBILD_KEYSTORE_PROPERTIES
+// or ~/.config/lichtbild/keystore.properties. Without it (CI) the release
+// APK is built unsigned.
+val keystoreProps: Properties? = (
+    System.getenv("LICHTBILD_KEYSTORE_PROPERTIES")
+        ?: "${System.getProperty("user.home")}/.config/lichtbild/keystore.properties"
+    )
+    .let(::File)
+    .takeIf { it.isFile }
+    ?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 
 android {
     namespace = "eu.pulseengine.lichtbild"
@@ -18,8 +32,20 @@ android {
         manifestPlaceholders["appAuthRedirectScheme"] = "eu.pulseengine.lichtbild"
     }
 
+    signingConfigs {
+        if (keystoreProps != null) {
+            create("release") {
+                storeFile = File(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
