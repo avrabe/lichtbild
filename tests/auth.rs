@@ -3338,3 +3338,67 @@ async fn an_app_login_for_a_stranger_or_another_client_gets_no_token() {
     e.mock.lock().unwrap().azp = Some(APP_CLIENT_ID.into());
     assert_eq!(app_login(&e, "app-nonce").await.status, StatusCode::OK);
 }
+
+// rivet: verifies REQ-AUTH-004
+#[tokio::test]
+async fn an_app_token_is_no_browser_session_and_a_browser_session_no_app_token() {
+    let e = env("http://localhost").await;
+    let Ok((sid, _)) = login(&e, "").await else {
+        panic!("web login failed");
+    };
+    let r = app_login(&e, "app-nonce").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let token = json(&r)["token"].as_str().unwrap().to_string();
+    let all = e.idx.all().unwrap();
+    let p1 = all
+        .iter()
+        .find(|(_, r)| r.label == "p1" && r.thumb == "ok")
+        .unwrap()
+        .0;
+
+    // The browser's session id sent as a Bearer token: nothing.
+    assert_eq!(
+        api(&e, "GET", "/api/v1/me", Some(&sid)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let thumb = format!("/thumb/{p1}");
+    assert_eq!(
+        api(&e, "GET", &thumb, Some(&sid)).await.status,
+        StatusCode::SEE_OTHER
+    );
+    // The app's token sent as the cookie: a sign-in page, not the library.
+    assert_eq!(
+        req(&e.app, "GET", "/t/p1", Some(&token), false)
+            .await
+            .status,
+        StatusCode::SEE_OTHER
+    );
+    // Each works where it belongs.
+    assert_eq!(
+        api(&e, "GET", "/api/v1/me", Some(&token)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        req(&e.app, "GET", "/t/p1", Some(&sid), false).await.status,
+        StatusCode::OK
+    );
+
+    // The same after a restart, from what the index stored.
+    let issuer = e.mock.lock().unwrap().issuer.clone();
+    let secret = e._fx.data.join("client-secret");
+    let again = make_auth(&issuer, &secret, "http://localhost", true).with_store(e.idx.clone());
+    assert!(
+        again.session(&token).is_none(),
+        "app token restored as a web session"
+    );
+    assert!(
+        again.app_token(&token).is_some(),
+        "app token lost in the restart"
+    );
+    let again = make_auth(&issuer, &secret, "http://localhost", true).with_store(e.idx.clone());
+    assert!(
+        again.app_token(&sid).is_none(),
+        "web session restored as an app token"
+    );
+    assert!(again.session(&sid).is_some());
+}

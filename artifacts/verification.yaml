@@ -2027,14 +2027,15 @@ artifacts:
 
   - id: VER-143
     type: verification
-    title: A stranger or a code issued to another client gets no app token
+    title: A stranger or a code issued to another client gets no app token, and app tokens and web sessions never stand in for each other
     status: draft
     fields:
       method: automated-test
-      test-name: "an_app_login_for_a_stranger_or_another_client_gets_no_token (tests/auth.rs)"
+      test-name: "an_app_login_for_a_stranger_or_another_client_gets_no_token, an_app_token_is_no_browser_session_and_a_browser_session_no_app_token (tests/auth.rs)"
       test-location: tests/auth.rs
       steps:
         - run: "cargo test --test auth an_app_login_for_a_stranger_or_another_client_gets_no_token"
+        - run: "cargo test --test auth an_app_token_is_no_browser_session_and_a_browser_session_no_app_token"
     links:
       - type: verifies
         target: REQ-AUTH-004

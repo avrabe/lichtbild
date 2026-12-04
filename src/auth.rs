@@ -93,7 +93,13 @@ impl Viewer {
 struct Session {
     viewer: Viewer,
     expires: Instant,
+    /// Started by a phone app (REQ-AUTH-004): its token is accepted only
+    /// as a Bearer token, a web session only as the cookie.
+    app: bool,
 }
+
+/// Prefix of a stored identity for an app's session.
+const APP_MARK: &str = "app|";
 
 /// Where sessions outlive a restart (the index, so an upgrade does not sign
 /// the household out). Keys are the SHA-256 of the session id, never the
@@ -523,6 +529,10 @@ impl Auth {
             } else {
                 format!("email:{}", email.as_deref().unwrap_or_default())
             };
+            let identity = match which {
+                Which::App => format!("{APP_MARK}{identity}"),
+                Which::Web => identity,
+            };
             // A session that cannot be stored still works until a restart.
             if let Err(e) = store.put_session(
                 &session_key(&sid),
@@ -540,6 +550,7 @@ impl Auth {
             Session {
                 viewer: viewer.clone(),
                 expires: Instant::now() + SESSION_TTL,
+                app: which == Which::App,
             },
         );
         Ok((sid, viewer))
@@ -584,12 +595,23 @@ impl Auth {
         self
     }
 
+    /// The viewer of a web session (the browser's cookie).
     pub fn session(&self, sid: &str) -> Option<Viewer> {
+        self.lookup(sid, false)
+    }
+
+    /// The viewer of a phone app's token (a Bearer header).
+    pub fn app_token(&self, token: &str) -> Option<Viewer> {
+        self.lookup(token, true)
+    }
+
+    fn lookup(&self, sid: &str, app: bool) -> Option<Viewer> {
         // One lock across the memory check, the store read and the insert,
         // so a concurrent sign-out cannot be undone by a restore.
         let mut s = self.sessions.lock().expect("sessions lock");
         if let Some(v) = s.get(sid).filter(|v| v.expires > Instant::now()) {
-            return Some(v.viewer.clone());
+            // A web session is no app token, and the other way round.
+            return (v.app == app).then(|| v.viewer.clone());
         }
         // Not in memory (the server restarted): the stored session, for a
         // person who is still configured with the identity they signed in
@@ -598,6 +620,13 @@ impl Auth {
         let (person, identity, expires) = store.get_session(&session_key(sid)).ok()??;
         let now = unix_now();
         if expires <= now {
+            return None;
+        }
+        let (stored_app, identity) = match identity.strip_prefix(APP_MARK) {
+            Some(rest) => (true, rest.to_string()),
+            None => (false, identity),
+        };
+        if stored_app != app {
             return None;
         }
         let p = self.people.iter().find(|p| p.label == person)?;
@@ -620,6 +649,7 @@ impl Auth {
             Session {
                 viewer: viewer.clone(),
                 expires: Instant::now() + Duration::from_secs(expires - now),
+                app,
             },
         );
         Some(viewer)

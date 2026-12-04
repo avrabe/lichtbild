@@ -360,7 +360,7 @@ async fn require_login(st: &AppState, mut req: Request, next: Next) -> Response 
         if open {
             return next.run(req).await;
         }
-        return match crate::api::bearer(req.headers()).and_then(|t| auth.session(&t)) {
+        return match crate::api::bearer(req.headers()).and_then(|t| auth.app_token(&t)) {
             Some(v) => {
                 req.extensions_mut().insert(v);
                 next.run(req).await
@@ -375,7 +375,7 @@ async fn require_login(st: &AppState, mut req: Request, next: Next) -> Response 
     // The apps load pictures and clips with their token (GET only: a
     // token never stands in for the same-site check on a change).
     if req.method() == axum::http::Method::GET {
-        if let Some(v) = crate::api::bearer(req.headers()).and_then(|t| auth.session(&t)) {
+        if let Some(v) = crate::api::bearer(req.headers()).and_then(|t| auth.app_token(&t)) {
             req.extensions_mut().insert(v);
             return next.run(req).await;
         }
