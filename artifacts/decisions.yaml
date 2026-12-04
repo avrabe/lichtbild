@@ -927,7 +927,11 @@ artifacts:
         the system browser and posts the code with its verifier and nonce
         to the server. The server exchanges it as the app's public client,
         verifies the ID token with the code it already uses for the web
-        login, and issues an opaque token stored like a web session.
+        login, and issues an opaque token stored like a web session. The
+        nonce is a hash of the server's public URL and a salt the app
+        sends; the server recomputes it from its own URL, so a code
+        relayed through a spoofed announcement is refused at the real
+        server.
         Discovery is mDNS (_lichtbild._tcp) with a remembered server list
         and a typed address as fallbacks.
       rationale: >

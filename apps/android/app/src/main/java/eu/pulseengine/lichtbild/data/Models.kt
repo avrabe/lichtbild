@@ -23,6 +23,8 @@ data class Info(
     val version: String,
     val api: Int,
     val name: String = "lichtbild",
+    /** The server's public URL; the app signs in only there. */
+    val url: String? = null,
     val login: LoginInfo? = null,
 )
 

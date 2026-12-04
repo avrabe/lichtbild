@@ -62,12 +62,12 @@ class ApiTest {
     @Test
     fun signing_in_posts_the_code_verifier_and_nonce() = runTest {
         answer(200, """{"token":"abc","name":"p1","expires":1767225600}""")
-        val s = Api(base(), http, null).signIn("c0de", "v".repeat(43), "n1")
+        val s = Api(base(), http, null).signIn("c0de", "v".repeat(43), "salt-1234567890123456789")
         assertEquals("abc", s.token)
         val req = server.takeRequest()
         assertEquals("POST", req.method)
         val body = req.body!!.utf8()
-        assertTrue(body, body.contains("\"code\":\"c0de\"") && body.contains("\"nonce\":\"n1\""))
+        assertTrue(body, body.contains("\"code\":\"c0de\"") && body.contains("\"nonce_salt\":\"salt-1234567890123456789\""))
         assertNull(req.headers["Authorization"])
     }
 
@@ -122,6 +122,18 @@ class ApiTest {
         } catch (e: ApiError.Unreachable) {
             // expected
         }
+    }
+
+    @Test
+    fun the_nonce_binds_the_server_address_as_the_server_computes_it() {
+        // Same vector as auth::tests::the_app_nonce_binds_the_server_address.
+        val salt = "salt-of-the-app-0123456789"
+        val v = "4dceafdd1b79909b82e043a9a8757e8f225894b299fd144541923665af6da27f"
+        assertEquals(v, appNonce(normalizeServer("HTTPS://Photos.Example:443/lichtbild/")!!, salt))
+        assertTrue(appNonce("https://photos.example/other", salt) != v)
+        val a = newSalt()
+        assertEquals(32, a.length)
+        assertTrue(a != newSalt())
     }
 
     @Test

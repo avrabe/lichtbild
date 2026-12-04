@@ -34,10 +34,14 @@ object Login {
             }
         }
 
-    /** The request to start; AppAuth makes the PKCE verifier, state and nonce. */
-    fun request(cfg: AuthorizationServiceConfiguration, login: LoginInfo): AuthorizationRequest =
+    /**
+     * The request to start; AppAuth makes the PKCE verifier and state, the
+     * nonce is [appNonce] of the server the code will go to.
+     */
+    fun request(cfg: AuthorizationServiceConfiguration, login: LoginInfo, nonce: String): AuthorizationRequest =
         AuthorizationRequest.Builder(cfg, login.client_id, ResponseTypeValues.CODE, login.redirect_uri.toUri())
             .setScopes(login.scopes)
+            .setNonce(nonce)
             .setPrompt("select_account")
             .build()
 

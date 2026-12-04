@@ -396,6 +396,11 @@ impl Auth {
     }
 
     /// The app login's settings, for GET /api/v1/info.
+    /// This server's public URL in the form the app compares and hashes.
+    pub fn public_url(&self) -> String {
+        canonical_url(&self.settings.public_url)
+    }
+
     pub fn app_login(&self) -> Option<(&str, &AppLogin)> {
         self.settings
             .app
@@ -405,13 +410,16 @@ impl Auth {
 
     /// Finish a phone app's login (REQ-AUTH-004): the app ran the
     /// authorization request itself (PKCE) and hands over the code, its
-    /// verifier and the nonce it sent. Returns the API token, the person's
-    /// name and when the token expires (Unix seconds).
+    /// verifier and the salt of its nonce. The nonce is [`app_nonce`] of
+    /// this server's public URL, so a code obtained by an app that was
+    /// talking to another address (a spoofed announcement relaying the
+    /// login) fails the ID token's nonce check here. Returns the API
+    /// token, the person's name and when the token expires (Unix seconds).
     pub async fn app_session(
         &self,
         code: &str,
         verifier: &str,
-        nonce: &str,
+        salt: &str,
     ) -> Result<(String, String, u64), LoginError> {
         if self.settings.app.is_none() {
             return Err(LoginError::Provider(anyhow::anyhow!(
@@ -426,15 +434,16 @@ impl Auth {
         if code.is_empty() || code.len() > 2048 || code.chars().any(|c| c.is_control()) {
             return Err(LoginError::BadRequest("code"));
         }
-        if nonce.is_empty() || nonce.len() > 256 || nonce.chars().any(|c| c.is_control()) {
-            return Err(LoginError::BadRequest("nonce"));
+        if !(22..=128).contains(&salt.len()) || !salt.chars().all(unreserved) {
+            return Err(LoginError::BadRequest("nonce_salt"));
         }
+        let nonce = app_nonce(&self.settings.public_url, salt);
         let (sid, viewer) = self
             .exchange(
                 Which::App,
                 code,
                 PkceCodeVerifier::new(verifier.to_string()),
-                &Nonce::new(nonce.to_string()),
+                &Nonce::new(nonce),
             )
             .await?;
         Ok((
@@ -701,9 +710,57 @@ pub enum LoginError {
     NotAPerson,
 }
 
+/// A URL as the app normalises it: scheme and host in lower case, no
+/// default port, no trailing slash.
+pub fn canonical_url(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let (authority, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    let mut authority = authority.to_ascii_lowercase();
+    let default = if scheme == "https" { ":443" } else { ":80" };
+    if authority.ends_with(default) {
+        authority.truncate(authority.len() - default.len());
+    }
+    format!("{scheme}://{authority}{path}")
+}
+
+/// The nonce a phone app sends to the provider when signing in to the
+/// server at `public_url`: lower-case hex of SHA-256("lichtbild-app" LF
+/// url LF salt). The app computes it from the address it talks to; the server
+/// from its own, so the two only agree for the same server.
+pub fn app_nonce(public_url: &str, salt: &str) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(b"lichtbild-app\n");
+    h.update(canonical_url(public_url).as_bytes());
+    h.update(b"\n");
+    h.update(salt.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The Android app's ApiTest pins the same vector.
+    #[test]
+    fn the_app_nonce_binds_the_server_address() {
+        let v = "4dceafdd1b79909b82e043a9a8757e8f225894b299fd144541923665af6da27f";
+        let salt = "salt-of-the-app-0123456789";
+        assert_eq!(app_nonce("https://photos.example/lichtbild", salt), v);
+        assert_eq!(app_nonce("HTTPS://Photos.Example:443/lichtbild/", salt), v);
+        assert_ne!(app_nonce("https://photos.example/other", salt), v);
+        assert_ne!(
+            app_nonce("https://photos.example/lichtbild", "another-salt"),
+            v
+        );
+    }
 
     #[test]
     fn next_stays_inside_the_app() {

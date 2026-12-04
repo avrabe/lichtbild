@@ -3134,12 +3134,23 @@ async fn the_family_tree_follows_from_relations_and_offers_the_rest() {
 
 /// An app login (REQ-AUTH-004): the app ran the provider's login itself
 /// and hands over the code; the answer's token, or the failed answer.
-async fn app_login(e: &Env, nonce: &str) -> Resp {
-    e.mock.lock().unwrap().nonce = Some("app-nonce".into());
+/// The salt of the app's nonce in these tests.
+const APP_SALT: &str = "salt-of-the-app-0123456789";
+
+/// The app signs in to the server at `http://localhost` with `salt`; the
+/// provider issues the nonce of a login the app started there.
+async fn app_login(e: &Env, salt: &str) -> Resp {
+    app_login_via(e, "http://localhost", salt).await
+}
+
+/// As [`app_login`], but the app was talking to `seen` when it started
+/// the login (a spoofed announcement relaying the code).
+async fn app_login_via(e: &Env, seen: &str, salt: &str) -> Resp {
+    e.mock.lock().unwrap().nonce = Some(lichtbild::auth::app_nonce(seen, APP_SALT));
     let body = serde_json::json!({
         "code": "code-from-the-provider",
         "code_verifier": "v".repeat(43),
-        "nonce": nonce,
+        "nonce_salt": salt,
     })
     .to_string();
     req_with_body(
@@ -3174,6 +3185,7 @@ async fn the_app_signs_in_and_sees_what_the_person_sees() {
     assert_eq!(i["api"], 1);
     assert_eq!(i["login"]["client_id"], APP_CLIENT_ID);
     assert_eq!(i["login"]["redirect_uri"], lichtbild::auth::APP_REDIRECT);
+    assert_eq!(i["url"], "http://localhost");
     for uri in [
         "/api/v1/me",
         "/api/v1/timeline",
@@ -3185,17 +3197,44 @@ async fn the_app_signs_in_and_sees_what_the_person_sees() {
         assert_eq!(json(&r)["error"], "sign in first");
     }
 
-    // A wrong nonce, a malformed verifier and garbage get no token.
+    // A wrong salt, a code from a login started at another address, a
+    // malformed verifier or salt and garbage get no token.
     assert_eq!(
-        app_login(&e, "other-nonce").await.status,
+        app_login(&e, "another-salt-0123456789").await.status,
         StatusCode::UNAUTHORIZED
     );
+    assert_eq!(
+        app_login_via(&e, "https://spoofed.example", APP_SALT)
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    // The same address, written differently, is the same server.
+    assert_eq!(
+        app_login_via(&e, "HTTP://LocalHost:80/", APP_SALT)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let short = req_with_body(
+        &e.app,
+        "POST",
+        "/api/v1/session",
+        None,
+        &format!(
+            r#"{{"code":"c","code_verifier":"{}","nonce_salt":"short"}}"#,
+            "v".repeat(43)
+        ),
+        &[],
+    )
+    .await;
+    assert_eq!(short.status, StatusCode::BAD_REQUEST);
     let bad = req_with_body(
         &e.app,
         "POST",
         "/api/v1/session",
         None,
-        r#"{"code":"c","code_verifier":"short","nonce":"app-nonce"}"#,
+        r#"{"code":"c","code_verifier":"short","nonce_salt":"salt-of-the-app-0123456789"}"#,
         &[],
     )
     .await;
@@ -3203,7 +3242,7 @@ async fn the_app_signs_in_and_sees_what_the_person_sees() {
     let junk = req_with_body(&e.app, "POST", "/api/v1/session", None, "code=c", &[]).await;
     assert_eq!(junk.status, StatusCode::BAD_REQUEST);
 
-    let r = app_login(&e, "app-nonce").await;
+    let r = app_login(&e, APP_SALT).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let s = json(&r);
     let token = s["token"].as_str().unwrap().to_string();
@@ -3319,10 +3358,7 @@ async fn an_app_login_for_a_stranger_or_another_client_gets_no_token() {
     let e = env("http://localhost").await;
     e.mock.lock().unwrap().sub = "nobody".into();
     e.mock.lock().unwrap().email = "nobody@example.test".into();
-    assert_eq!(
-        app_login(&e, "app-nonce").await.status,
-        StatusCode::FORBIDDEN
-    );
+    assert_eq!(app_login(&e, APP_SALT).await.status, StatusCode::FORBIDDEN);
     // A token meant for the web client (azp) is not the app's.
     let e = env("http://localhost").await;
     {
@@ -3331,12 +3367,12 @@ async fn an_app_login_for_a_stranger_or_another_client_gets_no_token() {
         m.azp = Some(CLIENT_ID.into());
     }
     assert_eq!(
-        app_login(&e, "app-nonce").await.status,
+        app_login(&e, APP_SALT).await.status,
         StatusCode::UNAUTHORIZED
     );
     // With its own azp, the app signs in.
     e.mock.lock().unwrap().azp = Some(APP_CLIENT_ID.into());
-    assert_eq!(app_login(&e, "app-nonce").await.status, StatusCode::OK);
+    assert_eq!(app_login(&e, APP_SALT).await.status, StatusCode::OK);
 }
 
 // rivet: verifies REQ-AUTH-004
@@ -3346,7 +3382,7 @@ async fn an_app_token_is_no_browser_session_and_a_browser_session_no_app_token()
     let Ok((sid, _)) = login(&e, "").await else {
         panic!("web login failed");
     };
-    let r = app_login(&e, "app-nonce").await;
+    let r = app_login(&e, APP_SALT).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let token = json(&r)["token"].as_str().unwrap().to_string();
     let all = e.idx.all().unwrap();

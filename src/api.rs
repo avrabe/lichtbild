@@ -162,6 +162,7 @@ async fn info(State(st): State<AppState>) -> Response {
         "version": env!("CARGO_PKG_VERSION"),
         "api": VERSION,
         "name": st.instance_name.as_deref().unwrap_or("lichtbild"),
+        "url": st.auth.as_ref().map(|a| a.public_url()),
         "login": login,
     }))
 }
@@ -170,7 +171,7 @@ async fn info(State(st): State<AppState>) -> Response {
 struct NewSession {
     code: String,
     code_verifier: String,
-    nonce: String,
+    nonce_salt: String,
 }
 
 /// POST /api/v1/session: exchange the app's code for an API token.
@@ -184,13 +185,16 @@ async fn session_new(State(st): State<AppState>, body: axum::body::Bytes) -> Res
     let Ok(b) = serde_json::from_slice::<NewSession>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
-            "expected code, code_verifier and nonce",
+            "expected code, code_verifier and nonce_salt",
         );
     };
     let Ok(_permit) = EXCHANGES.try_acquire() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "too many logins at once");
     };
-    match auth.app_session(&b.code, &b.code_verifier, &b.nonce).await {
+    match auth
+        .app_session(&b.code, &b.code_verifier, &b.nonce_salt)
+        .await
+    {
         Ok((token, name, expires)) => ok(json!({
             "token": token, "name": name, "expires": expires,
         })),

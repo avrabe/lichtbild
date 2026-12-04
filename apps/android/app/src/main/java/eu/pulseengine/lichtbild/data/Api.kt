@@ -78,6 +78,23 @@ fun normalizeServer(input: String, devHost: String? = null): String? {
 /** The emulator's address for the computer it runs on. */
 const val EMULATOR_HOST = "10.0.2.2"
 
+/**
+ * The nonce for signing in to the server at `server` (normalised):
+ * lower-case hex of SHA-256("lichtbild-app" LF server LF salt). The server
+ * recomputes it from its own URL, so a code obtained while talking to
+ * another address is refused there (docs/api-v1.md).
+ */
+fun appNonce(server: String, salt: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest("lichtbild-app\n$server\n$salt".toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+/** A fresh random salt for [appNonce]: 32 URL-safe characters. */
+fun newSalt(): String {
+    val b = ByteArray(24).also { java.security.SecureRandom().nextBytes(it) }
+    return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+}
+
 /** A media path from the API ("thumb/1?h=..") resolved against the server. */
 fun mediaUrl(server: String, path: String): String = "$server/${path.trimStart('/')}"
 
@@ -132,11 +149,11 @@ class Api(val server: String, private val http: OkHttpClient, private val token:
         return i
     }
 
-    suspend fun signIn(code: String, verifier: String, nonce: String): SessionAnswer {
+    suspend fun signIn(code: String, verifier: String, salt: String): SessionAnswer {
         val body = buildJsonObject {
             put("code", code)
             put("code_verifier", verifier)
-            put("nonce", nonce)
+            put("nonce_salt", salt)
         }.toString().toRequestBody(JSON)
         return call("POST", url("session"), body, SessionAnswer.serializer())!!
     }

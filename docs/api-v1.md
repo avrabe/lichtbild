@@ -23,10 +23,20 @@ this API:
 1. `GET /info` gives the provider and the app's client id.
 2. The app opens `login.issuer`'s authorization endpoint (from the issuer's
    `/.well-known/openid-configuration`) with `client_id`, `redirect_uri`,
-   `scope`, `code_challenge` (S256), `state` and `nonce`.
+   `scope`, `code_challenge` (S256), `state` and `nonce`, where `nonce` is
+   the lower-case hex of SHA-256 of `lichtbild-app`, a line feed, the
+   server's `url` (below), a line feed and a fresh random salt (22 to 128
+   unreserved characters).
 3. The browser comes back to `redirect_uri` with `code` and `state`; the app
    checks `state`.
-4. `POST /session` with `{"code", "code_verifier", "nonce"}`.
+4. `POST /session` with `{"code", "code_verifier", "nonce_salt"}`.
+
+The server recomputes the nonce from its own public URL. A code obtained
+by an app that was talking to another address, such as a spoofed
+announcement on the local network relaying the login, therefore fails the
+nonce check at the real server. The app signs in only at the `url` the
+server names; if that differs from the address it reached the server at,
+it moves to `url` first.
 
 ### `GET /info` (no token)
 
@@ -36,6 +46,7 @@ this API:
   "version": "0.13.0",
   "api": 1,
   "name": "Photos",
+  "url": "https://photos.example/lichtbild",
   "login": {
     "issuer": "https://id.example",
     "client_id": "1234@lichtbild",
@@ -45,13 +56,15 @@ this API:
 }
 ```
 
+`url` is the server's public URL in canonical form (lower-case scheme and
+host, no default port, no trailing slash), `null` when it has no login.
 `login` is `null` when the server has no app login configured; the app then
 says the server does not accept the app yet.
 
 ### `POST /session` (no token)
 
-Body `{"code": "...", "code_verifier": "...", "nonce": "..."}`.
-Answers `200 {"token": "...", "name": "ralf", "expires": 1767225600}`
+Body `{"code": "...", "code_verifier": "...", "nonce_salt": "..."}`.
+Answers `200 {"token": "...", "name": "alex", "expires": 1767225600}`
 (`expires` in Unix seconds, 30 days). `400` for a malformed body, `401` when
 the code or ID token is not accepted, `403` when the identity is not one of the
 house's people, `502` when the provider cannot be reached.
@@ -62,7 +75,7 @@ Signs this token out. `204`.
 
 ### `GET /me`
 
-`{"name": "ralf", "libraries": ["ralf", "anna"]}`: the libraries this person
+`{"name": "alex", "libraries": ["alex", "sam"]}`: the libraries this person
 may see, their own first.
 
 ## Items
@@ -72,7 +85,7 @@ An item is a photo or a video:
 ```json
 {
   "id": 4711,
-  "library": "ralf",
+  "library": "alex",
   "taken": "2024-07-06T10:00:00",
   "date_estimated": false,
   "kind": "photo",

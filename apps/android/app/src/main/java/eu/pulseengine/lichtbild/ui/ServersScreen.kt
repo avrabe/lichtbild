@@ -69,6 +69,8 @@ import eu.pulseengine.lichtbild.data.ApiJson
 import eu.pulseengine.lichtbild.data.EMULATOR_HOST
 import eu.pulseengine.lichtbild.data.Info
 import eu.pulseengine.lichtbild.data.Login
+import eu.pulseengine.lichtbild.data.appNonce
+import eu.pulseengine.lichtbild.data.newSalt
 import eu.pulseengine.lichtbild.data.SavedServer
 import eu.pulseengine.lichtbild.data.TokenCipher
 import eu.pulseengine.lichtbild.data.discover
@@ -85,7 +87,7 @@ private fun hasLocalNetwork(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
 
 /** A sign-in in progress: the request (for its verifier and nonce) and where. */
-private data class Pending(val url: String, val info: Info, val request: AuthorizationRequest)
+private data class Pending(val url: String, val info: Info, val request: AuthorizationRequest, val salt: String)
 
 /**
  * Kept across the app being stopped while the browser is open: the
@@ -93,12 +95,18 @@ private data class Pending(val url: String, val info: Info, val request: Authori
  */
 private val PendingSaver = Saver<Pending?, List<String>>(
     save = { p ->
-        p?.let { listOf(it.url, ApiJson.encodeToString(Info.serializer(), it.info), it.request.jsonSerializeString()) }
-            ?: emptyList()
+        p?.let {
+            listOf(it.url, ApiJson.encodeToString(Info.serializer(), it.info), it.request.jsonSerializeString(), it.salt)
+        } ?: emptyList()
     },
     restore = { l ->
-        if (l.size != 3) null else runCatching {
-            Pending(l[0], ApiJson.decodeFromString(Info.serializer(), l[1]), AuthorizationRequest.jsonDeserialize(l[2]))
+        if (l.size != 4) null else runCatching {
+            Pending(
+                l[0],
+                ApiJson.decodeFromString(Info.serializer(), l[1]),
+                AuthorizationRequest.jsonDeserialize(l[2]),
+                l[3],
+            )
         }.getOrNull()
     },
 )
@@ -157,7 +165,7 @@ fun ServersScreen() {
                 }
                 val code = Login.code(res.data)
                 val api = app.openApi(p.url)
-                val s = api.signIn(code, p.request.codeVerifier!!, p.request.nonce!!)
+                val s = api.signIn(code, p.request.codeVerifier!!, p.salt)
                 app.store.put(
                     SavedServer(
                         url = p.url,
@@ -177,22 +185,34 @@ fun ServersScreen() {
     }
 
     fun connect(input: String) {
-        val url = normalizeServer(input, if (BuildConfig.DEBUG) EMULATOR_HOST else null)
-        if (url == null) {
+        val dev = if (BuildConfig.DEBUG) EMULATOR_HOST else null
+        val asked = normalizeServer(input, dev)
+        if (asked == null) {
             message = "Enter the server's address, for example photos.example.org/lichtbild."
             return
         }
         // Still signed in there: just open it.
-        val known = saved.find { it.url == url }
+        val known = saved.find { it.url == asked }
         if (known != null && known.sealedToken.isNotEmpty() && known.expires * 1000 > System.currentTimeMillis()) {
-            scope.launch { app.store.open(url) }
+            scope.launch { app.store.open(asked) }
             return
         }
-        busy = url
+        busy = asked
         message = null
         scope.launch {
             try {
-                val info = app.openApi(url).info()
+                var url: String = asked
+                var info = app.openApi(url).info()
+                // The server names its own public URL; sign in only there.
+                // The login's nonce is bound to that address, so whatever
+                // answered here cannot relay the code to it (DD-029).
+                val own = info.url?.let { normalizeServer(it, dev) }
+                if (own != null && own != url) {
+                    url = own
+                    busy = own
+                    info = app.openApi(url).info()
+                    if (info.url?.let { normalizeServer(it, dev) } != url) throw ApiError.NotLichtbild()
+                }
                 if (info.login == null && BuildConfig.DEBUG && url.startsWith("http://$EMULATOR_HOST")) {
                     // A development server without login (debug builds only):
                     // it shows everything to anyone on the computer itself.
@@ -206,8 +226,9 @@ fun ServersScreen() {
                 val login = info.login
                     ?: throw ApiError.Http(0, "This server does not accept the app yet: its app login is not set up.")
                 val cfg = Login.configuration(login.issuer)
-                val req = Login.request(cfg, login)
-                pending = Pending(url, info, req)
+                val salt = newSalt()
+                val req = Login.request(cfg, login, appNonce(url, salt))
+                pending = Pending(url, info, req, salt)
                 launcher.launch(Login.intent(context, req))
             } catch (e: Exception) {
                 message = if (e is ApiError.Unreachable && !lan) {
