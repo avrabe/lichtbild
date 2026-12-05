@@ -910,3 +910,71 @@ artifacts:
         target: REQ-STORY-001
       - type: satisfies
         target: REQ-STORY-002
+
+  - id: DD-029
+    type: design-decision
+    title: Native phone apps that hand their login code to the server
+    status: implemented
+    release: v0.13.0
+    description: >
+      Owner choices 2026-12-04: native apps per platform (Kotlin and
+      Jetpack Compose with Material 3 first, SwiftUI later), in this
+      repository, signing in through a native app client at the house's
+      OIDC provider.
+    fields:
+      decision: >
+        The app runs the authorization request (PKCE S256, nonce, state) in
+        the system browser and posts the code with its verifier and nonce
+        to the server. The server exchanges it as the app's public client,
+        verifies the ID token with the code it already uses for the web
+        login, and issues an opaque token stored like a web session. The
+        nonce is a hash of the server's public URL and a salt the app
+        sends; the server recomputes it from its own URL, so a code
+        relayed through a spoofed announcement is refused at the real
+        server.
+        Discovery is mDNS (_lichtbild._tcp) with a remembered server list
+        and a typed address as fallbacks.
+      rationale: >
+        Token verification stays in one audited place on the server; the
+        app holds no provider tokens, only a token the server can end; the
+        same session store keeps people signed in across restarts. mDNS
+        does not cross a VPN, so the app remembers where it signed in.
+      alternatives: >
+        Verifying provider access tokens on every request (needs JWT access
+        tokens or introspection with a secret per request); handing the web
+        login's cookie to the app through a link (a custom flow); one
+        cross-platform UI toolkit (does not look like either platform's
+        current design).
+    links:
+      - type: satisfies
+        target: REQ-AUTH-004
+
+  - id: DD-030
+    type: design-decision
+    title: The Android app asks for local network access instead of using the device picker
+    status: implemented
+    release: v0.13.0
+    description: >
+      Android 17 blocks traffic to local network addresses for apps that
+      target it until the person grants ACCESS_LOCAL_NETWORK (the nearby
+      devices group). Measured on the API 37 emulator: without it a
+      connection to a private address fails and NSD discovery opens a
+      system device picker.
+    fields:
+      decision: >
+        The app declares ACCESS_LOCAL_NETWORK, asks for it once on the
+        server screen, runs discovery only once it is granted, and shows
+        why it is needed with a way to grant it later (again, or in the
+        system settings when the system no longer asks).
+      rationale: >
+        The house server is reached on a private address both at home and
+        over the VPN; the picker grants one device found by discovery and
+        cannot cover a remembered server reached through the VPN, and the
+        announced URL may name another host than the one that answers.
+      alternatives: >
+        DiscoveryRequest.FLAG_SHOW_PICKER (one device, home network only);
+        targeting SDK 36 to keep implicit access (stops working when the
+        target level is raised, and the store requires recent targets).
+    links:
+      - type: satisfies
+        target: REQ-APP-001

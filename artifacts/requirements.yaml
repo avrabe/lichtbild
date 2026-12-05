@@ -1665,3 +1665,78 @@ artifacts:
     links:
       - type: satisfies
         target: SSC-002
+
+  - id: REQ-API-001
+    type: requirement
+    title: A JSON API for the phone apps shows each person what the web shows them
+    status: implemented
+    release: v0.13.0
+    description: >
+      Under /api/v1 the server answers JSON (docs/api-v1.md): the person,
+      the timeline in pages, one item with its place, favourites (marking
+      and unmarking), search, people with their photos, albums with their
+      pictures. Every answer comes from the functions the web pages use,
+      so libraries, hiding and duplicate groups are the same as in the
+      browser. Pictures and clips load from the existing routes with the
+      same token.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: satisfies
+        target: SSC-002
+
+  - id: REQ-AUTH-004
+    type: requirement
+    title: The phone apps sign in at the house provider and use their own token, never the browser cookie
+    status: implemented
+    release: v0.13.0
+    description: >
+      The app signs in at the configured OIDC provider as a native app
+      (authorization code with PKCE, system browser, no secret) and hands
+      the code, its verifier and its nonce to POST /api/v1/session. The
+      server exchanges the code for the app's client id, verifies the ID
+      token (signature, issuer, audience, expiry, nonce, azp equal to the
+      app's client id) and maps the identity to a person as for the web.
+      The token it returns is stored like a web session (SHA-256 keyed,
+      30 days, ends on DELETE /api/v1/session). Under /api/ only a Bearer
+      token is accepted; outside /api/, a token is accepted for GET only,
+      so it never stands in for the same-site check on a change.
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: satisfies
+        target: SSC-002
+
+  - id: REQ-NET-001
+    type: requirement
+    title: The server can announce itself on the local network for the apps
+    status: implemented
+    release: v0.13.0
+    description: >
+      With LICHTBILD_MDNS set to a name, the server announces
+      _lichtbild._tcp.local. under that name, pointing to
+      LICHTBILD_PUBLIC_URL (TXT url, api, v). Off unless configured.
+    fields:
+      priority: should
+      category: functional
+
+  - id: REQ-APP-001
+    type: requirement
+    title: An Android app shows the house's photos to each person
+    status: implemented
+    release: v0.13.0
+    description: >
+      A native Android app (Kotlin, Jetpack Compose, Material 3) finds
+      lichtbild servers on the home network, remembers the servers it
+      signed in to so it also connects over a VPN, accepts a typed
+      address, signs in at the house provider, and shows the timeline, a
+      photo and video viewer, favourites, search, people and albums
+      through the JSON API. The token is kept in the Android Keystore.
+      From Android 17 on it asks for local network access, without which
+      neither discovery nor a home or VPN address works, and explains
+      what is missing when it is refused.
+    fields:
+      priority: must
+      category: functional

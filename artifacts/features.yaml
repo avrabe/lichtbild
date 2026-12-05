@@ -493,3 +493,32 @@ artifacts:
         target: REQ-TRIP-002
       - type: satisfies
         target: REQ-FACE-008
+
+  - id: FEAT-020
+    type: feature
+    title: Phone apps for the household
+    status: draft
+    release: v0.13.0
+    description: >
+      Owner request 2026-12-04: the rest of the household does not use the
+      web app; they need Android and iOS apps on the same server API that
+      find the server at home and connect over the VPN, in each platform's
+      current design, Android first. Owner choices: native apps per
+      platform, in this repository, login through a native app client at
+      the house provider.
+    fields:
+      phase: phase-1
+      acceptance-criteria:
+        - On the home network the Android app lists the server without typing an address
+        - Over the VPN the app connects to the server it signed in to before
+        - Each person sees in the app exactly the pictures they see on the web
+        - The app's token does not work as a browser session and the browser's cookie does not work in the API
+    links:
+      - type: satisfies
+        target: REQ-API-001
+      - type: satisfies
+        target: REQ-AUTH-004
+      - type: satisfies
+        target: REQ-NET-001
+      - type: satisfies
+        target: REQ-APP-001

@@ -225,6 +225,21 @@ at nice 0.
 | F217 | REQ-FACE-008 | a suggestion goes through someone the viewer does not know | `relations::tests` |
 | F218 | REQ-TRIP-002 | one library's days show another library's events | `many_pictures_close_together_are_an_event` |
 | F219 | REQ-MEDIA-005 | a rescan with a Live Photo does not reconcile | `a_live_photo_is_one_item_with_its_clip` |
+| F220 | REQ-AUTH-004 | the browser's cookie opens the API | `the_app_signs_in_and_sees_what_the_person_sees` |
+| F221 | REQ-AUTH-004 | an app token stands in for the same-site check on a change | `the_app_signs_in_and_sees_what_the_person_sees` |
+| F222 | REQ-AUTH-004 | an ID token issued to the web client signs the app in | `an_app_login_for_a_stranger_or_another_client_gets_no_token` |
+| F223 | REQ-API-001 | the API marks a favourite in a library the person may not see | `the_app_signs_in_and_sees_what_the_person_sees` |
+| F224 | REQ-API-001 | the API shows an item from a library the person may not see | `the_app_signs_in_and_sees_what_the_person_sees` |
+| F225 | REQ-NET-001 | the announcement names the wrong API version | `mdns::` |
+| F226 | REQ-AUTH-004 | an app token works as the browser's session, and the other way round | `an_app_token_is_no_browser_session_and_a_browser_session_no_app_token` |
+| F227 | REQ-AUTH-004 | after a restart, a stored app token works as a browser session | `an_app_token_is_no_browser_session_and_a_browser_session_no_app_token` |
+| F228 | REQ-AUTH-004 | the app nonce leaves out the server address, so a code relayed through a spoofed announcement signs in | `the_app_signs_in_and_sees_what_the_person_sees` |
+| F229 | REQ-API-001 | the app hides an item of a library the person may not see | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F230 | REQ-API-001 | the app puts an item of another library into an album | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F231 | REQ-API-001 | a bulk hide or favourite through the app reaches another library's items | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F232 | REQ-API-001 | the app's days query accepts any range, including none | `the_app_gets_the_memories_and_days_the_person_sees` |
+| F233 | REQ-API-001 | the app changes or deletes someone else's album | `the_app_hides_favours_and_keeps_albums_for_the_person` |
+| F234 | REQ-TRIP-001 | a trip far from every known town is named by its grid key | `a_trip_where_no_town_is_known_has_no_place_name` |
 | F182 | REQ-FACE-005 | hidden faces are still listed with the photo | `strangers_and_people_can_be_hidden_and_shown_again` |
 | F183 | REQ-FACE-005 | a hidden person is still suggested by name | `strangers_and_people_can_be_hidden_and_shown_again` |
 | F106 | REQ-SEE-001 | a whole-picture texture is kept as a thing | `whole_picture_boxes_need_a_sure_find` |

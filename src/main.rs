@@ -168,6 +168,21 @@ fn run_serve() -> Result<ExitCode> {
         .with_places(places)
         .with_auth(auth);
     spawn_scanner(cfg.clone(), idx, &state);
+    // Announced while the server runs; a network without multicast costs
+    // only the announcement (REQ-NET-001).
+    let _mdns =
+        cfg.mdns
+            .as_ref()
+            .and_then(|(name, url)| match lichtbild::mdns::announce(name, url) {
+                Ok(d) => {
+                    tracing::info!("announced on the local network as {name:?}");
+                    Some(d)
+                }
+                Err(e) => {
+                    tracing::warn!("mDNS: not announced: {e:#}");
+                    None
+                }
+            });
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let app = web::router(state);
