@@ -76,6 +76,15 @@ public struct Api: Sendable {
         return data
     }
 
+    func send<T: Decodable>(_ method: String, _ path: String, _ body: [String: Any]) async throws -> T {
+        let data = try await call(method, url(path), body: try JSONSerialization.data(withJSONObject: body))
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw ApiError.notLichtbild
+        }
+    }
+
     func get<T: Decodable>(_ path: String, _ q: [String: String?] = [:]) async throws -> T {
         let data = try await call("GET", url(path, q))
         do {
@@ -126,4 +135,58 @@ public struct Api: Sendable {
     public func albums() async throws -> Albums { try await get("albums") }
 
     public func albumItems(_ id: Int64) async throws -> Items { try await get("albums/\(id)/items") }
+
+    public func home() async throws -> HomeFeed { try await get("home") }
+
+    public func recent() async throws -> Recent { try await get("recent") }
+
+    /// One day (`from` = `to`), a run of days, or one day in every year (`md`, "12-24").
+    public func days(from: String? = nil, to: String? = nil, md: String? = nil) async throws -> Items {
+        try await get("days", ["from": from, "to": to, "md": md])
+    }
+
+    public func trips() async throws -> Trips { try await get("trips") }
+
+    public func events() async throws -> Events { try await get("events") }
+
+    public func countries() async throws -> Countries { try await get("countries") }
+
+    public func hidden() async throws -> Items { try await get("hidden") }
+
+    public func setHidden(_ id: Int64, _ hidden: Bool) async throws {
+        _ = try await call(hidden ? "PUT" : "DELETE", url("items/\(id)/hidden"))
+    }
+
+    @discardableResult
+    public func setFav(_ ids: [Int64], _ fav: Bool) async throws -> Changed {
+        try await send("POST", "items/fav", ["ids": ids, "fav": fav])
+    }
+
+    @discardableResult
+    public func setHidden(_ ids: [Int64], _ hidden: Bool) async throws -> Changed {
+        try await send("POST", "items/hidden", ["ids": ids, "hidden": hidden])
+    }
+
+    public func newAlbum(_ name: String, _ ids: [Int64]) async throws -> Created {
+        try await send("POST", "albums", ["name": name, "ids": ids])
+    }
+
+    @discardableResult
+    public func addToAlbum(_ album: Int64, _ ids: [Int64]) async throws -> Changed {
+        try await send("POST", "albums/\(album)/items", ["ids": ids])
+    }
+
+    @discardableResult
+    public func removeFromAlbum(_ album: Int64, _ ids: [Int64]) async throws -> Changed {
+        try await send("POST", "albums/\(album)/remove", ["ids": ids])
+    }
+
+    public func changeAlbum(_ album: Int64, name: String? = nil, shared: Bool? = nil) async throws {
+        var b: [String: Any] = [:]
+        if let name { b["name"] = name }
+        if let shared { b["shared"] = shared }
+        _ = try await call("PATCH", url("albums/\(album)"), body: try JSONSerialization.data(withJSONObject: b))
+    }
+
+    public func deleteAlbum(_ album: Int64) async throws { _ = try await call("DELETE", url("albums/\(album)")) }
 }

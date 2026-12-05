@@ -87,12 +87,114 @@ public struct SearchAnswer: Codable, Sendable {
     public var looks: [Item]?
 }
 
+public struct Labeled: Codable, Sendable, Hashable {
+    public var label: String
+    public var value: String
+}
+
+public struct FaceRow: Codable, Sendable, Hashable {
+    public var face: String
+    public var key: Int?
+    public var person: Int64?
+    public var name: String?
+    public var confirmed: Bool?
+}
+
+public struct Thing: Codable, Sendable, Hashable {
+    public var name: String
+    public var count: Int?
+}
+
+public struct Said: Codable, Sendable, Hashable {
+    public var start: Double
+    public var end: Double?
+    public var text: String
+}
+
 public struct ItemDetail: Codable, Sendable {
     public var item: Item
     public var place: String?
     public var lat: Double?
     public var lon: Double?
     public var estimated_place: Bool?
+    public var taken_offset: String?
+    public var date_source: String?
+    public var camera: [Labeled]?
+    public var faces: [FaceRow]?
+    public var things: [Thing]?
+    public var text: [String]?
+    public var transcript: [Said]?
+    public var copies: Int?
+}
+
+public struct BirthdayRow: Codable, Sendable, Identifiable, Hashable {
+    public var id: Int64
+    public var name: String
+    public var turns: Int?
+    public var items: [Item]?
+}
+
+/// The memories of the home page (GET /home).
+public struct HomeFeed: Codable, Sendable {
+    public var on_this_day: [Item]?
+    public var birthdays: [BirthdayRow]?
+}
+
+public struct RecentGroup: Codable, Sendable, Hashable {
+    public var day: String?
+    public var items: [Item]
+}
+
+public struct Recent: Codable, Sendable {
+    public var groups: [RecentGroup]
+}
+
+public struct TripRow: Codable, Sendable, Hashable, Identifiable {
+    public var from: String
+    public var to: String
+    public var places: [String]?
+    public var items: Int?
+    public var cover: String?
+    public var id: String { from + to }
+}
+
+public struct Trips: Codable, Sendable {
+    public var trips: [TripRow]
+}
+
+public struct EventRow: Codable, Sendable, Hashable, Identifiable {
+    public var from: String
+    public var to: String
+    public var place: String?
+    public var items: Int?
+    public var cover: String?
+    public var people: [String]?
+    public var id: String { from + to }
+}
+
+public struct Events: Codable, Sendable {
+    public var events: [EventRow]
+}
+
+public struct CountryRow: Codable, Sendable, Hashable, Identifiable {
+    public var code: String
+    public var name: String
+    public var items: Int?
+    public var days: Int?
+    public var cover: String?
+    public var id: String { code }
+}
+
+public struct Countries: Codable, Sendable {
+    public var countries: [CountryRow]
+}
+
+public struct Changed: Codable, Sendable {
+    public var changed: Int?
+}
+
+public struct Created: Codable, Sendable {
+    public var id: Int64
 }
 
 public struct PersonRow: Codable, Sendable, Identifiable, Hashable {

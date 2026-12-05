@@ -1,0 +1,122 @@
+import AuthenticationServices
+import LichtbildKit
+import SwiftUI
+
+/// Pick a server: the ones signed in to before, the ones announced on the
+/// local network, or a typed address (REQ-APP-001). Then sign in.
+struct ServersView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.webAuthenticationSession) private var webAuth
+    @State private var discovery = Discovery()
+    @State private var typed = ""
+    @State private var busy: String?
+    @State private var error: String?
+
+    private var devHost: String? {
+        #if DEBUG
+        return simulatorHost
+        #else
+        return nil
+        #endif
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(systemName: "photo.stack").font(.system(size: 44)).foregroundStyle(.tint)
+                        Text("Your family's photos, from the server at home.").foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                    .listRowBackground(Color.clear)
+                }
+                if !model.servers.isEmpty {
+                    Section("Signed in before") {
+                        ForEach(model.servers) { s in
+                            Button { Task { await connect(s.url) } } label: {
+                                row(s.name, s.user.isEmpty ? s.url : "\(s.user) · \(s.url)", url: s.url, icon: "server.rack")
+                            }
+                            .swipeActions { Button("Forget", role: .destructive) { model.remove(s.url) } }
+                        }
+                    }
+                }
+                Section {
+                    if discovery.found.isEmpty {
+                        Label(discovery.denied ? "Allow local network access in Settings to find servers at home."
+                              : "Looking for servers at home…", systemImage: "wifi")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(discovery.found) { f in
+                        Button { Task { await connect(f.url) } } label: { row(f.name, f.url, url: f.url, icon: "house") }
+                    }
+                } header: { Text("On this network") } footer: {
+                    Text("Away from home, connect over the VPN; servers you signed in to stay in the list above.")
+                }
+                Section("Address") {
+                    HStack {
+                        TextField("photos.example.org", text: $typed)
+                            .textContentType(.URL).keyboardType(.URL)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.go).onSubmit { Task { await connectTyped() } }
+                        Button("Connect") { Task { await connectTyped() } }.disabled(typed.isEmpty || busy != nil)
+                    }
+                }
+                if let error {
+                    Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("lichtbild")
+            .onAppear { discovery.start() }
+            .onDisappear { discovery.stop() }
+        }
+    }
+
+    private func row(_ title: String, _ sub: String, url: String, icon: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.title3).foregroundStyle(.tint).frame(width: 30)
+            VStack(alignment: .leading) {
+                Text(title).foregroundStyle(.primary)
+                Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if busy == url { ProgressView() }
+        }
+    }
+
+    private func connectTyped() async {
+        guard let url = normalizeServer(typed, devHost: devHost) else {
+            error = "That is not a server address. Use https://, or just the host name."
+            return
+        }
+        await connect(url)
+    }
+
+    /// Ask the server who it is, then sign in at its provider.
+    private func connect(_ url: String) async {
+        error = nil
+        busy = url
+        defer { busy = nil }
+        do {
+            let info = try await Api(server: url).info()
+            let base = info.url.flatMap { normalizeServer($0, devHost: devHost) } ?? url
+            let name = info.name ?? URL(string: base)?.host ?? base
+            guard let login = info.login else {
+                #if DEBUG
+                model.put(SavedServer(url: base, name: name, user: "", expires: 0), token: nil)
+                return
+                #else
+                throw ApiError.http(0, "This server has no sign-in configured.")
+                #endif
+            }
+            let started = try await Login.start(server: base, login: login)
+            let callback = try await webAuth.authenticate(using: started.url, callbackURLScheme: started.scheme,
+                                                          preferredBrowserSession: .shared)
+            let code = try Login.code(callback, started)
+            let s = try await Api(server: base).signIn(code: code, verifier: started.pkce.verifier, salt: started.salt)
+            model.put(SavedServer(url: base, name: name, user: s.name, expires: s.expires), token: s.token)
+        } catch {
+            self.error = explain(error)
+        }
+    }
+}

@@ -6,7 +6,13 @@ each platform (REQ-APP-001). The first Android version was a thin API
 client: a square grid, a plain viewer and four tabs. This brief replaces it.
 Android follows Material 3 Expressive and the Android design guides
 (developer.android.com/design); iOS follows the Human Interface Guidelines
-with the same screens and features.
+with the same screens and features, on iOS 26 and later (Liquid Glass tab
+bar and toolbars, the search tab). The Android app needs Android 10 or later.
+
+Building: `apps/android` with Gradle; `apps/ios/Lichtbild.xcodeproj` with
+Xcode, its logic in the `LichtbildKit` package (`swift test` on a Mac).
+Debug builds of both reach a development server on the computer they run
+on over plain HTTP (the emulator's 10.0.2.2, the simulator's localhost).
 
 ## Bar
 

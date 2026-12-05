@@ -96,6 +96,42 @@ struct ApiTests {
         #expect(Stub.seen[0].value(forHTTPHeaderField: "Authorization") == nil)
     }
 
+    @Test func memoriesAndDetailsDecodeWithMissingFields() async throws {
+        let api = Api(server: base, session: Stub.session([
+            (200, #"{"on_this_day":[{"id":1,"library":"p1","thumb":"thumb/1","full":"full/1"}],"birthdays":[{"id":7,"name":"Ada"}],"libraries":[]}"#),
+            (200, #"{"item":{"id":1,"library":"p1","thumb":"t","full":"f"},"faces":[{"face":"face/1/0"}],"things":[{"name":"dog","count":2}],"transcript":[{"start":1.5,"text":"hello"}]}"#),
+        ]))
+        let h = try await api.home()
+        #expect(h.on_this_day?.first?.id == 1)
+        #expect(h.birthdays?.first?.name == "Ada")
+        let d = try await api.item(1)
+        #expect(d.faces?.first?.person == nil)
+        #expect(d.things?.first?.count == 2)
+        #expect(d.transcript?.first?.end == nil)
+        #expect(Stub.seen.map { $0.url!.path } == ["/lichtbild/api/v1/home", "/lichtbild/api/v1/items/1"])
+    }
+
+    @Test func organisingSendsTheIdsAndTheChange() async throws {
+        let api = Api(server: base, session: Stub.session([
+            (200, #"{"changed":2}"#), (200, #"{"id":5}"#), (204, ""), (200, #"{"items":[]}"#),
+        ]), token: "t")
+        let c = try await api.setFav([3, 4], true)
+        #expect(c.changed == 2)
+        let a = try await api.newAlbum("Crews", [3])
+        #expect(a.id == 5)
+        try await api.changeAlbum(5, shared: true)
+        _ = try await api.days(from: "2024-07-01", to: "2024-07-03")
+        #expect(Stub.seen.map { $0.httpMethod! } == ["POST", "POST", "PATCH", "GET"])
+        let fav = try JSONSerialization.jsonObject(with: Stub.bodies[0]) as! [String: Any]
+        #expect(fav["ids"] as? [Int] == [3, 4])
+        #expect(fav["fav"] as? Bool == true)
+        let album = try JSONSerialization.jsonObject(with: Stub.bodies[1]) as! [String: Any]
+        #expect(album["name"] as? String == "Crews")
+        let patch = try JSONSerialization.jsonObject(with: Stub.bodies[2]) as! [String: Any]
+        #expect(patch.keys.sorted() == ["shared"])
+        #expect(Stub.seen[3].url!.query == "from=2024-07-01&to=2024-07-03")
+    }
+
     @Test func a401WithATokenMeansSignedOut() async {
         let s = Stub.session([(401, #"{"error":"sign in first"}"#)])
         await #expect(throws: ApiError.signedOut) {
