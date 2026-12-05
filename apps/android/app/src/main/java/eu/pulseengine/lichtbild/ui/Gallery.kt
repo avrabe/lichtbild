@@ -11,7 +11,7 @@ import androidx.lifecycle.viewModelScope
 import eu.pulseengine.lichtbild.LichtbildApp
 import eu.pulseengine.lichtbild.data.AlbumRow
 import eu.pulseengine.lichtbild.data.ApiError
-import eu.pulseengine.lichtbild.data.Home
+import eu.pulseengine.lichtbild.data.HomeFeed
 import eu.pulseengine.lichtbild.data.Item
 import eu.pulseengine.lichtbild.data.Next
 import kotlinx.coroutines.launch
@@ -49,7 +49,7 @@ class Gallery(application: Application) : AndroidViewModel(application) {
     private val done = mutableMapOf<String, Boolean>()
 
     /** The home page: library cards, on this day, birthdays. */
-    val home = mutableStateOf<Home?>(null)
+    val home = mutableStateOf<HomeFeed?>(null)
     val homeError = mutableStateOf<String?>(null)
 
     val trips = mutableStateOf<List<eu.pulseengine.lichtbild.data.TripRow>>(emptyList())

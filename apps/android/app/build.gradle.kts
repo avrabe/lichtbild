@@ -12,7 +12,7 @@ plugins {
 // APK is built unsigned.
 val keystoreProps: Properties? = (
     System.getenv("LICHTBILD_KEYSTORE_PROPERTIES")
-        ?: "${System.getProperty("user.home")}/.config/lichtbild/keystore.properties"
+        ?: "${System.getenv("HOME")}/.config/lichtbild/keystore.properties"
     )
     .let(::File)
     .takeIf { it.isFile }

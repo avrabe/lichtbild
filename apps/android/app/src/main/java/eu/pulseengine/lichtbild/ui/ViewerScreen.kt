@@ -22,6 +22,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clip
 import kotlinx.coroutines.launch
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -421,7 +422,7 @@ private fun InfoSheet(ctx: Ctx, item: Item, onDismiss: () -> Unit) {
                         supportingContent = { Text(if (v.estimated_place) "Estimated from pictures taken shortly before or after · open in maps" else "Open in maps") },
                         leadingContent = { Icon(Icons.Outlined.Place, null) },
                         modifier = Modifier.clickableRow {
-                            val uri = android.net.Uri.parse("geo:${v.lat},${v.lon}?q=${v.lat},${v.lon}")
+                            val uri = "geo:${v.lat},${v.lon}?q=${v.lat},${v.lon}".toUri()
                             runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
                         },
                     )

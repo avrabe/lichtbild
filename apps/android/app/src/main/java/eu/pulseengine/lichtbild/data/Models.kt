@@ -116,7 +116,7 @@ data class LibraryCard(
 data class BirthdayRow(val id: Long, val name: String, val turns: Int? = null, val items: List<Item> = emptyList())
 
 @Serializable
-data class Home(
+data class HomeFeed(
     val libraries: List<LibraryCard> = emptyList(),
     val on_this_day: List<Item> = emptyList(),
     val birthdays: List<BirthdayRow> = emptyList(),

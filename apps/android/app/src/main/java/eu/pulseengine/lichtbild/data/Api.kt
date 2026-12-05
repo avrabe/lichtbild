@@ -188,7 +188,7 @@ class Api(val server: String, private val http: OkHttpClient, private val token:
 
     suspend fun albumItems(id: Long): Items = get("albums/$id/items", Items.serializer())
 
-    suspend fun home(): Home = get("home", Home.serializer())
+    suspend fun home(): HomeFeed = get("home", HomeFeed.serializer())
 
     suspend fun months(kind: String? = null): Months = get("months", Months.serializer(), mapOf("kind" to kind))
 
