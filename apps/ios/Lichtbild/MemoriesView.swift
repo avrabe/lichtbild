@@ -13,7 +13,7 @@ struct Memory: Identifiable {
 extension Gallery {
     /// Birthdays, on this day, the latest trips and days to remember.
     var memories: [Memory] {
-        guard let h = home else { return [] }
+        guard let h = feed else { return [] }
         var out: [Memory] = []
         for b in h.birthdays ?? [] {
             out.append(Memory(title: "Happy birthday, \(b.name)", subtitle: b.turns.map { "Turns \($0) today" } ?? "Today",
@@ -157,7 +157,7 @@ struct PhotosView: View {
         .refreshable { await g.load(.timeline); await g.loadHome() }
         .task {
             if items.isEmpty { await g.load(.timeline) }
-            if g.home == nil { await g.loadHome() }
+            if g.feed == nil { await g.loadHome() }
         }
     }
 }
@@ -167,7 +167,7 @@ struct MemoriesView: View {
 
     var body: some View {
         ScrollView {
-            if let h = g.home {
+            if let h = g.feed {
                 VStack(alignment: .leading, spacing: 0) {
                     MemoryCarousel(items: g.memories, height: 300)
                     let otd = h.on_this_day ?? []
@@ -217,7 +217,7 @@ struct MemoriesView: View {
         .navigationTitle("Memories")
         .refreshable { await g.loadHome(); await g.load(.recent) }
         .task {
-            if g.home == nil { await g.loadHome() }
+            if g.feed == nil { await g.loadHome() }
             if g.list(.recent).isEmpty { await g.load(.recent) }
         }
     }
@@ -239,7 +239,7 @@ struct TripsView: View {
             .padding(16)
         }
         .navigationTitle("Trips")
-        .task { if g.home == nil { await g.loadHome() } }
+        .task { if g.feed == nil { await g.loadHome() } }
     }
 }
 
@@ -259,6 +259,6 @@ struct EventsView: View {
             .padding(16)
         }
         .navigationTitle("Days to remember")
-        .task { if g.home == nil { await g.loadHome() } }
+        .task { if g.feed == nil { await g.loadHome() } }
     }
 }

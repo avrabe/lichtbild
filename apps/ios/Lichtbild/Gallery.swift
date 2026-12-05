@@ -33,7 +33,7 @@ final class Gallery {
     private var next: [Source: Next] = [:]
     private var ended: Set<Source> = []
 
-    private(set) var home: HomeFeed?
+    private(set) var feed: HomeFeed?
     private(set) var homeError: String?
     private(set) var trips: [TripRow] = []
     private(set) var events: [EventRow] = []
@@ -87,11 +87,11 @@ final class Gallery {
             case .recent: lists[s] = try await api.recent().groups.flatMap(\.items)
             case .hidden: lists[s] = try await api.hidden().items
             case .onThisDay:
-                if home == nil { await loadHome() }
-                lists[s] = home?.on_this_day ?? []
+                if feed == nil { await loadHome() }
+                lists[s] = feed?.on_this_day ?? []
             case .birthday(let id):
-                if home == nil { await loadHome() }
-                lists[s] = home?.birthdays?.first { $0.id == id }?.items ?? []
+                if feed == nil { await loadHome() }
+                lists[s] = feed?.birthdays?.first { $0.id == id }?.items ?? []
             case .album(let id): lists[s] = try await api.albumItems(id).items
             case .person(let id): lists[s] = try await api.personItems(id).items
             case .days(let from, let to): lists[s] = try await api.days(from: from, to: to).items
@@ -126,7 +126,7 @@ final class Gallery {
             async let h = api.home()
             async let t = api.trips()
             async let e = api.events()
-            home = try await h
+            feed = try await h
             trips = (try? await t.trips) ?? []
             events = (try? await e.events) ?? []
             homeError = nil
