@@ -109,30 +109,54 @@ struct ServersView: View {
     }
 
     /// Ask the server who it is, then sign in at its provider.
-    private func connect(_ url: String, confirmed: Bool = false) async {
+    private func connect(_ url: String) async {
         error = nil
         busy = url
         defer { busy = nil }
         do {
-            let info = try await Api(server: url).info()
-            let base = info.url.flatMap { normalizeServer($0, devHost: devHost) } ?? url
+            var base = url
+            var info = try await Api(server: url).info()
+            // The server names its own public URL; sign in only there, with
+            // what that address itself answers (the nonce is bound to it).
+            if let own = info.url.flatMap({ normalizeServer($0, devHost: devHost) }), own != base {
+                base = own
+                busy = own
+                info = try await Api(server: own).info()
+                guard info.url.flatMap({ normalizeServer($0, devHost: devHost) }) == own else { throw ApiError.notLichtbild }
+            }
             let name = info.name ?? URL(string: base)?.host ?? base
             guard let login = info.login else {
                 #if DEBUG
-                model.put(SavedServer(url: base, name: name, user: "", expires: 0), token: nil)
-                return
-                #else
-                throw ApiError.http(0, "This server has no sign-in configured.")
+                // A development server without login, only on this computer.
+                if URL(string: base)?.host == simulatorHost {
+                    model.put(SavedServer(url: base, name: name, user: "", expires: 0), token: nil)
+                    return
+                }
                 #endif
+                throw ApiError.http(0, "This server does not accept the app yet: its app login is not set up.")
             }
             // A server not signed in to before may be an impostor announced on
             // the network: it would get the sign-in code, and could name its
-            // own sign-in page. The person checks both addresses first.
-            if !model.servers.contains(where: { $0.url == base }), !confirmed {
+            // own sign-in page. The person checks both addresses first, and the
+            // sign-in then uses exactly what was shown.
+            if !model.servers.contains(where: { $0.url == base }) {
                 let provider = URL(string: login.issuer)?.host ?? login.issuer
-                confirm = Confirm(server: base, provider: provider) { Task { await connect(url, confirmed: true) } }
+                confirm = Confirm(server: base, provider: provider) {
+                    Task { try? await signIn(base: base, name: name, login: login) }
+                }
                 return
             }
+            try await signIn(base: base, name: name, login: login, rethrow: true)
+        } catch {
+            self.error = explain(error)
+        }
+    }
+
+    /// Sign in to `base` at the provider `login` names.
+    private func signIn(base: String, name: String, login: LoginInfo, rethrow: Bool = false) async throws {
+        do {
+            busy = base
+            defer { busy = nil }
             let started = try await Login.start(server: base, login: login)
             let callback = try await webAuth.authenticate(using: started.url, callbackURLScheme: started.scheme,
                                                           preferredBrowserSession: .shared)
@@ -140,6 +164,7 @@ struct ServersView: View {
             let s = try await Api(server: base).signIn(code: code, verifier: started.pkce.verifier, salt: started.salt)
             model.put(SavedServer(url: base, name: name, user: s.name, expires: s.expires), token: s.token)
         } catch {
+            if rethrow { throw error }
             self.error = explain(error)
         }
     }
