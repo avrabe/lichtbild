@@ -1,5 +1,6 @@
 package eu.pulseengine.lichtbild.ui
 
+import androidx.core.net.toUri
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -154,6 +155,9 @@ fun ServersScreen() {
     var busy by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by rememberSaveable(stateSaver = PendingSaver) { mutableStateOf<Pending?>(null) }
+    // A first sign-in to a server, waiting for the person's yes:
+    // (server, sign-in host, go).
+    var confirm by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val p = pending ?: return@rememberLauncherForActivityResult
@@ -228,8 +232,19 @@ fun ServersScreen() {
                 val cfg = Login.configuration(login.issuer)
                 val salt = newSalt()
                 val req = Login.request(cfg, login, appNonce(url, salt))
-                pending = Pending(url, info, req, salt)
-                launcher.launch(Login.intent(context, req))
+                val go = {
+                    pending = Pending(url, info, req, salt)
+                    launcher.launch(Login.intent(context, req))
+                }
+                // A server not signed in to before may be an impostor announced
+                // on the network: it would get the sign-in code, and could name
+                // its own sign-in page. The person checks both addresses first.
+                if (saved.none { it.url == url }) {
+                    confirm = Triple(url, login.issuer.toUri().host ?: login.issuer, go)
+                    busy = null
+                } else {
+                    go()
+                }
             } catch (e: Exception) {
                 message = if (e is ApiError.Unreachable && !lan) {
                     "The server can't be reached. If it is at home or behind the VPN, allow local network access above."
@@ -349,6 +364,15 @@ fun ServersScreen() {
                 }
             }
         }
+    }
+    confirm?.let { (server, provider, go) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Sign in to this server?") },
+            text = { Text("Server: $server\nSign-in page: $provider\n\nContinue only if this is your household's server.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { confirm = null; go() }) { Text("Sign in") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
     }
 }
 

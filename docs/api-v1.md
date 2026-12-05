@@ -36,7 +36,11 @@ by an app that was talking to another address, such as a spoofed
 announcement on the local network relaying the login, therefore fails the
 nonce check at the real server. The app signs in only at the `url` the
 server names; if that differs from the address it reached the server at,
-it moves to `url` first.
+it moves to `url` first. Before the first sign-in to a server it has not signed in to
+before, the app shows that server's address and the sign-in page's host
+and asks the person to confirm: the app's client has no secret, so an
+impostor that answered could still read the code it relays, and could name
+a sign-in page of its own.
 
 ### `GET /info` (no token)
 

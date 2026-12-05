@@ -74,6 +74,7 @@ final class AppModel {
 
     func signOut(_ url: String) {
         Keychain.delete(url)
+        Images.forgetAll()
         if let i = servers.firstIndex(where: { $0.url == url }) { servers[i].expires = -1 }
         if current == url { current = nil }
         save()
@@ -81,6 +82,7 @@ final class AppModel {
 
     func remove(_ url: String) {
         Keychain.delete(url)
+        Images.forgetAll()
         servers.removeAll { $0.url == url }
         if current == url { current = nil }
         save()

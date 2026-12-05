@@ -96,12 +96,14 @@ class ServerStore(private val context: Context) {
 
     /** Forget the token (signed out), keep the server in the list. */
     suspend fun signOut(url: String) {
+        (context.applicationContext as? eu.pulseengine.lichtbild.LichtbildApp)?.forgetPictures()
         val list = servers.first()
         list.find { it.url == url }?.let { put(it.copy(sealedToken = "", expires = 0), open = false) }
         open(null)
     }
 
     suspend fun remove(url: String) {
+        (context.applicationContext as? eu.pulseengine.lichtbild.LichtbildApp)?.forgetPictures()
         context.store.edit { p ->
             val list = p[serversKey]?.let { runCatching { ApiJson.decodeFromString(listSer, it) }.getOrNull() }
                 ?: emptyList()

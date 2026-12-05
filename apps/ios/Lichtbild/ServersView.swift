@@ -11,6 +11,15 @@ struct ServersView: View {
     @State private var typed = ""
     @State private var busy: String?
     @State private var error: String?
+    @State private var confirm: Confirm?
+
+    /// A first sign-in to a server, waiting for the person's yes.
+    struct Confirm: Identifiable {
+        let server: String
+        let provider: String
+        let go: () -> Void
+        var id: String { server }
+    }
 
     private var devHost: String? {
         #if DEBUG
@@ -67,6 +76,13 @@ struct ServersView: View {
                 }
             }
             .navigationTitle("lichtbild")
+            .alert(item: $confirm) { c in
+                Alert(
+                    title: Text("Sign in to this server?"),
+                    message: Text("Server: \(c.server)\nSign-in page: \(c.provider)\n\nContinue only if this is your household's server."),
+                    primaryButton: .default(Text("Sign in"), action: c.go),
+                    secondaryButton: .cancel())
+            }
             .onAppear { discovery.start() }
             .onDisappear { discovery.stop() }
         }
@@ -93,7 +109,7 @@ struct ServersView: View {
     }
 
     /// Ask the server who it is, then sign in at its provider.
-    private func connect(_ url: String) async {
+    private func connect(_ url: String, confirmed: Bool = false) async {
         error = nil
         busy = url
         defer { busy = nil }
@@ -108,6 +124,14 @@ struct ServersView: View {
                 #else
                 throw ApiError.http(0, "This server has no sign-in configured.")
                 #endif
+            }
+            // A server not signed in to before may be an impostor announced on
+            // the network: it would get the sign-in code, and could name its
+            // own sign-in page. The person checks both addresses first.
+            if !model.servers.contains(where: { $0.url == base }), !confirmed {
+                let provider = URL(string: login.issuer)?.host ?? login.issuer
+                confirm = Confirm(server: base, provider: provider) { Task { await connect(url, confirmed: true) } }
+                return
             }
             let started = try await Login.start(server: base, login: login)
             let callback = try await webAuth.authenticate(using: started.url, callbackURLScheme: started.scheme,

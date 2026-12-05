@@ -13,6 +13,14 @@ actor Images {
 
     nonisolated func cached(_ url: URL) -> UIImage? { memory.object(forKey: url as NSURL) }
 
+    /// Forget every picture: on signing out or removing a server, nothing
+    /// of that account stays on the phone.
+    nonisolated static func forgetAll() {
+        shared.memory.removeAllObjects()
+        URLCache.shared.removeAllCachedResponses()
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appending(path: "shared"))
+    }
+
     func load(_ url: URL, token: String?) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
         if let t = running[url] { return await t.value }

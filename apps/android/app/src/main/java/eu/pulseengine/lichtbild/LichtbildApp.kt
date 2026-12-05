@@ -83,6 +83,18 @@ class LichtbildApp : Application(), SingletonImageLoader.Factory {
     /** The API of any server, not signed in (info and sign-in). */
     fun openApi(url: String): Api = Api(url, http, null)
 
+    /**
+     * Forget every picture: on signing out or removing a server, nothing of
+     * that account stays on the phone.
+     */
+    fun forgetPictures() {
+        coil3.SingletonImageLoader.get(this).let {
+            it.memoryCache?.clear()
+            it.diskCache?.clear()
+        }
+        cacheDir.resolve("shared").deleteRecursively()
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components { add(OkHttpNetworkFetcherFactory(callFactory = { mediaHttp })) }
