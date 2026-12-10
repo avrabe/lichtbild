@@ -153,3 +153,54 @@ async fn days_away_from_home_are_one_trip_named_by_place() {
     assert_eq!(trips.len(), 1);
     assert_eq!(trips[0].places, ["Bergheim, ZZ"]);
 }
+
+// rivet: verifies REQ-TRIP-001
+#[tokio::test]
+async fn a_trip_where_no_town_is_known_has_no_place_name() {
+    // A trip about 1500 km from every synthetic town: the grid key that
+    // tells places apart must not show up as its name.
+    const FAR: (Dm, Dm) = ((24, 0, 'N'), (20, 0, 'E'));
+    let fx = fixture();
+    let dir = fx.root1.join("far");
+    std::fs::create_dir_all(&dir).unwrap();
+    let shots: [(&str, (Dm, Dm)); 8] = [
+        ("2021:06:01 10:00:00", OSTDORF),
+        ("2021:06:08 10:00:00", OSTDORF),
+        ("2021:06:20 10:00:00", OSTDORF),
+        ("2021:07:03 10:00:00", FAR),
+        ("2021:07:03 18:00:00", FAR),
+        ("2021:07:05 09:00:00", FAR),
+        ("2021:07:05 09:30:00", FAR),
+        ("2021:07:10 10:00:00", OSTDORF),
+    ];
+    for (i, (date, gps)) in shots.iter().enumerate() {
+        std::fs::write(
+            dir.join(format!("f{i:02}.jpg")),
+            jpeg_with_exif(date, "+02:00", Some(*gps), 60 + i as u8),
+        )
+        .unwrap();
+    }
+    let cfg = config(&fx, &fx.data);
+    let idx = Arc::new(Index::open(&cfg.data_dir).unwrap());
+    scan::run(&cfg, &idx, &Options::default()).unwrap();
+    let places = lichtbild::places::Places::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/places-cities.txt"),
+        None,
+        None,
+    )
+    .unwrap();
+    let state = AppState::new(&cfg, idx.clone()).with_places(Some(places));
+    let pos = state.positions.get(&idx).unwrap();
+    let trips = lichtbild::trips::find(&idx.all().unwrap(), &pos, state.places.as_deref());
+    assert_eq!(
+        trips.len(),
+        1,
+        "{:?}",
+        trips.iter().map(|t| &t.places).collect::<Vec<_>>()
+    );
+    assert!(trips[0].places.is_empty(), "{:?}", trips[0].places);
+    let (s, page) = get(&web::router(state), "/trips").await;
+    assert_eq!(s, StatusCode::OK);
+    // The grid key at 24 N, 20 E would read "120:100".
+    assert!(!page.contains("120:100"), "{page}");
+}

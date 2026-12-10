@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_lichtbild._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>lichtbild looks for the photo server in your home network.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>lichtbild saves the pictures you choose to Photos.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

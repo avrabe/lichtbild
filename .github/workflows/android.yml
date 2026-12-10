@@ -1,0 +1,54 @@
+name: android
+
+# The Android app (apps/android). Advisory, not a required check: it runs
+# only when the app changes. GitHub-hosted, since it needs the Android SDK
+# and never touches the server's build; no secrets, no pull_request_target.
+on:
+  pull_request:
+    paths: ["apps/android/**", ".github/workflows/android.yml"]
+  push:
+    branches: [main]
+    paths: ["apps/android/**", ".github/workflows/android.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # rivet: verifies REQ-APP-001
+  app:
+    name: android app (unit tests, lint, release build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Validates the committed wrapper jar against Gradle's published checksums.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Android SDK platform
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;37.0.0" > /dev/null
+
+      - name: Unit tests, lint, release build
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+
+      - name: Lint has no warnings
+        run: |
+          f=app/build/reports/lint-results-debug.txt
+          test -f "$f"
+          if grep -qE "Error|Warning" "$f"; then cat "$f"; exit 1; fi

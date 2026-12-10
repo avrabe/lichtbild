@@ -19,6 +19,15 @@ use openidconnect::{
 };
 use serde::Deserialize;
 
+type Client = CoreClient<
+    openidconnect::EndpointSet,
+    openidconnect::EndpointNotSet,
+    openidconnect::EndpointNotSet,
+    openidconnect::EndpointNotSet,
+    openidconnect::EndpointMaybeSet,
+    openidconnect::EndpointMaybeSet,
+>;
+
 /// One person: which library is theirs, how the provider names them, and
 /// which other libraries they may see (owner decision: own only unless
 /// granted here).
@@ -44,6 +53,26 @@ pub struct OidcSettings {
     pub trusted_audiences: Vec<String>,
     /// External base URL, e.g. https://host/lichtbild (no trailing slash).
     pub public_url: String,
+    /// The phone apps' login (REQ-AUTH-004); None: the apps cannot sign in.
+    pub app: Option<AppLogin>,
+}
+
+/// The phone apps sign in at the provider as a native app (PKCE, no
+/// secret) and hand the code to the server, which exchanges it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLogin {
+    pub client_id: String,
+    pub redirect_uri: String,
+}
+
+/// Where the provider sends the app back to, unless configured otherwise.
+pub const APP_REDIRECT: &str = "eu.pulseengine.lichtbild:/auth";
+
+/// Which client a code was issued to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Web,
+    App,
 }
 
 /// Who is looking: the libraries they may see. Without login configured
@@ -64,7 +93,13 @@ impl Viewer {
 struct Session {
     viewer: Viewer,
     expires: Instant,
+    /// Started by a phone app (REQ-AUTH-004): its token is accepted only
+    /// as a Bearer token, a web session only as the cookie.
+    app: bool,
 }
+
+/// Prefix of a stored identity for an app's session.
+const APP_MARK: &str = "app|";
 
 /// Where sessions outlive a restart (the index, so an upgrade does not sign
 /// the household out). Keys are the SHA-256 of the session id, never the
@@ -259,28 +294,30 @@ impl Auth {
         Ok(())
     }
 
-    fn client(
-        &self,
-        md: CoreProviderMetadata,
-    ) -> Result<
-        CoreClient<
-            openidconnect::EndpointSet,
-            openidconnect::EndpointNotSet,
-            openidconnect::EndpointNotSet,
-            openidconnect::EndpointNotSet,
-            openidconnect::EndpointMaybeSet,
-            openidconnect::EndpointMaybeSet,
-        >,
-    > {
-        Ok(CoreClient::from_provider_metadata(
-            md,
-            ClientId::new(self.settings.client_id.clone()),
-            Some(ClientSecret::new(self.secret.clone())),
+    fn client(&self, md: CoreProviderMetadata) -> Result<Client> {
+        self.client_of(md, Which::Web)
+    }
+
+    fn client_of(&self, md: CoreProviderMetadata, which: Which) -> Result<Client> {
+        let (id, secret, redirect) = match which {
+            Which::Web => (
+                self.settings.client_id.clone(),
+                Some(ClientSecret::new(self.secret.clone())),
+                format!("{}/auth/callback", self.settings.public_url),
+            ),
+            Which::App => {
+                let a = self
+                    .settings
+                    .app
+                    .as_ref()
+                    .context("no app login configured")?;
+                (a.client_id.clone(), None, a.redirect_uri.clone())
+            }
+        };
+        Ok(
+            CoreClient::from_provider_metadata(md, ClientId::new(id), secret)
+                .set_redirect_uri(RedirectUrl::new(redirect)?),
         )
-        .set_redirect_uri(RedirectUrl::new(format!(
-            "{}/auth/callback",
-            self.settings.public_url
-        ))?))
     }
 
     /// Start a login: the provider URL to redirect the browser to, and the
@@ -352,15 +389,101 @@ impl Auth {
                 .filter(|v| v.created.elapsed() < PENDING_TTL)
                 .ok_or(LoginError::UnknownState)?
         };
+        let (sid, _) = self
+            .exchange(Which::Web, code, pending.verifier, &pending.nonce)
+            .await?;
+        Ok((sid, pending.next))
+    }
+
+    /// The app login's settings, for GET /api/v1/info.
+    /// This server's public URL in the form the app compares and hashes.
+    pub fn public_url(&self) -> String {
+        canonical_url(&self.settings.public_url)
+    }
+
+    pub fn app_login(&self) -> Option<(&str, &AppLogin)> {
+        self.settings
+            .app
+            .as_ref()
+            .map(|a| (self.settings.issuer.as_str(), a))
+    }
+
+    /// Finish a phone app's login (REQ-AUTH-004): the app ran the
+    /// authorization request itself (PKCE) and hands over the code, its
+    /// verifier and the salt of its nonce. The nonce is [`app_nonce`] of
+    /// this server's public URL, so a code obtained by an app that was
+    /// talking to another address (a spoofed announcement relaying the
+    /// login) fails the ID token's nonce check here. Returns the API
+    /// token, the person's name and when the token expires (Unix seconds).
+    pub async fn app_session(
+        &self,
+        code: &str,
+        verifier: &str,
+        salt: &str,
+    ) -> Result<(String, String, u64), LoginError> {
+        if self.settings.app.is_none() {
+            return Err(LoginError::Provider(anyhow::anyhow!(
+                "no app login configured"
+            )));
+        }
+        // RFC 7636 4.1: 43 to 128 unreserved characters.
+        let unreserved = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~');
+        if !(43..=128).contains(&verifier.len()) || !verifier.chars().all(unreserved) {
+            return Err(LoginError::BadRequest("code_verifier"));
+        }
+        if code.is_empty() || code.len() > 2048 || code.chars().any(|c| c.is_control()) {
+            return Err(LoginError::BadRequest("code"));
+        }
+        if !(22..=128).contains(&salt.len()) || !salt.chars().all(unreserved) {
+            return Err(LoginError::BadRequest("nonce_salt"));
+        }
+        let nonce = app_nonce(&self.settings.public_url, salt);
+        let (sid, viewer) = self
+            .exchange(
+                Which::App,
+                code,
+                PkceCodeVerifier::new(verifier.to_string()),
+                &Nonce::new(nonce),
+            )
+            .await?;
+        Ok((
+            sid,
+            viewer.name.unwrap_or_default(),
+            unix_now() + SESSION_TTL.as_secs(),
+        ))
+    }
+
+    /// Exchange a code issued to `which`, verify the ID token, map the
+    /// identity to a person and start a session for them.
+    async fn exchange(
+        &self,
+        which: Which,
+        code: &str,
+        verifier: PkceCodeVerifier,
+        nonce: &Nonce,
+    ) -> Result<(String, Viewer), LoginError> {
+        let client_id = match which {
+            Which::Web => self.settings.client_id.clone(),
+            Which::App => self
+                .settings
+                .app
+                .as_ref()
+                .map(|a| a.client_id.clone())
+                .unwrap_or_default(),
+        };
         let md = self.metadata(false).await.map_err(LoginError::Provider)?;
-        let client = self.client(md).map_err(LoginError::Provider)?;
+        let client = self.client_of(md, which).map_err(LoginError::Provider)?;
         let token = client
             .exchange_code(AuthorizationCode::new(code.to_string()))
             .map_err(|e| LoginError::Provider(e.into()))?
-            .set_pkce_verifier(pending.verifier)
+            .set_pkce_verifier(verifier)
             .request_async(&self.http)
             .await
-            .map_err(|e| LoginError::Provider(anyhow::anyhow!("token exchange: {e}")))?;
+            .map_err(|e| match which {
+                // A code the provider refuses is the app's fault, not ours.
+                Which::App => LoginError::InvalidToken(format!("token exchange: {e}")),
+                Which::Web => LoginError::Provider(anyhow::anyhow!("token exchange: {e}")),
+            })?;
         let _ = token.access_token();
         let id_token = token
             .id_token()
@@ -371,12 +494,12 @@ impl Auth {
         let verifier = client
             .id_token_verifier()
             .set_other_audience_verifier_fn(move |a| trusted.iter().any(|t| t == a.as_str()));
-        let first = id_token.claims(&verifier, &pending.nonce).cloned();
+        let first = id_token.claims(&verifier, nonce).cloned();
         let claims = match first {
             Ok(c) => c,
             Err(_) => {
                 let md = self.metadata(true).await.map_err(LoginError::Provider)?;
-                let fresh = self.client(md).map_err(LoginError::Provider)?;
+                let fresh = self.client_of(md, which).map_err(LoginError::Provider)?;
                 let trusted = self.settings.trusted_audiences.clone();
                 let verifier = fresh
                     .id_token_verifier()
@@ -384,7 +507,7 @@ impl Auth {
                         trusted.iter().any(|t| t == a.as_str())
                     });
                 id_token
-                    .claims(&verifier, &pending.nonce)
+                    .claims(&verifier, nonce)
                     .map_err(|e| LoginError::InvalidToken(e.to_string()))?
                     .clone()
             }
@@ -392,7 +515,7 @@ impl Auth {
         check_authorized_party(
             claims.audiences().len(),
             claims.authorized_party().map(|a| a.as_str()),
-            &self.settings.client_id,
+            &client_id,
         )
         .map_err(LoginError::InvalidToken)?;
         let subject = claims.subject().as_str().to_string();
@@ -415,6 +538,10 @@ impl Auth {
             } else {
                 format!("email:{}", email.as_deref().unwrap_or_default())
             };
+            let identity = match which {
+                Which::App => format!("{APP_MARK}{identity}"),
+                Which::Web => identity,
+            };
             // A session that cannot be stored still works until a restart.
             if let Err(e) = store.put_session(
                 &session_key(&sid),
@@ -430,11 +557,12 @@ impl Auth {
         s.insert(
             sid.clone(),
             Session {
-                viewer,
+                viewer: viewer.clone(),
                 expires: Instant::now() + SESSION_TTL,
+                app: which == Which::App,
             },
         );
-        Ok((sid, pending.next))
+        Ok((sid, viewer))
     }
 
     /// The person this identity is: by subject; by verified email only for
@@ -476,12 +604,23 @@ impl Auth {
         self
     }
 
+    /// The viewer of a web session (the browser's cookie).
     pub fn session(&self, sid: &str) -> Option<Viewer> {
+        self.lookup(sid, false)
+    }
+
+    /// The viewer of a phone app's token (a Bearer header).
+    pub fn app_token(&self, token: &str) -> Option<Viewer> {
+        self.lookup(token, true)
+    }
+
+    fn lookup(&self, sid: &str, app: bool) -> Option<Viewer> {
         // One lock across the memory check, the store read and the insert,
         // so a concurrent sign-out cannot be undone by a restore.
         let mut s = self.sessions.lock().expect("sessions lock");
         if let Some(v) = s.get(sid).filter(|v| v.expires > Instant::now()) {
-            return Some(v.viewer.clone());
+            // A web session is no app token, and the other way round.
+            return (v.app == app).then(|| v.viewer.clone());
         }
         // Not in memory (the server restarted): the stored session, for a
         // person who is still configured with the identity they signed in
@@ -490,6 +629,13 @@ impl Auth {
         let (person, identity, expires) = store.get_session(&session_key(sid)).ok()??;
         let now = unix_now();
         if expires <= now {
+            return None;
+        }
+        let (stored_app, identity) = match identity.strip_prefix(APP_MARK) {
+            Some(rest) => (true, rest.to_string()),
+            None => (false, identity),
+        };
+        if stored_app != app {
             return None;
         }
         let p = self.people.iter().find(|p| p.label == person)?;
@@ -512,6 +658,7 @@ impl Auth {
             Session {
                 viewer: viewer.clone(),
                 expires: Instant::now() + Duration::from_secs(expires - now),
+                app,
             },
         );
         Some(viewer)
@@ -551,6 +698,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[derive(Debug)]
 pub enum LoginError {
+    /// A malformed request from the app (the field named).
+    BadRequest(&'static str),
     /// The state is unknown or expired (a replayed or stale callback).
     UnknownState,
     /// The provider could not be reached or answered wrongly.
@@ -561,9 +710,57 @@ pub enum LoginError {
     NotAPerson,
 }
 
+/// A URL as the app normalises it: scheme and host in lower case, no
+/// default port, no trailing slash.
+pub fn canonical_url(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let (authority, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, ""),
+    };
+    let mut authority = authority.to_ascii_lowercase();
+    let default = if scheme == "https" { ":443" } else { ":80" };
+    if authority.ends_with(default) {
+        authority.truncate(authority.len() - default.len());
+    }
+    format!("{scheme}://{authority}{path}")
+}
+
+/// The nonce a phone app sends to the provider when signing in to the
+/// server at `public_url`: lower-case hex of SHA-256("lichtbild-app" LF
+/// url LF salt). The app computes it from the address it talks to; the server
+/// from its own, so the two only agree for the same server.
+pub fn app_nonce(public_url: &str, salt: &str) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(b"lichtbild-app\n");
+    h.update(canonical_url(public_url).as_bytes());
+    h.update(b"\n");
+    h.update(salt.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The Android app's ApiTest pins the same vector.
+    #[test]
+    fn the_app_nonce_binds_the_server_address() {
+        let v = "4dceafdd1b79909b82e043a9a8757e8f225894b299fd144541923665af6da27f";
+        let salt = "salt-of-the-app-0123456789";
+        assert_eq!(app_nonce("https://photos.example/lichtbild", salt), v);
+        assert_eq!(app_nonce("HTTPS://Photos.Example:443/lichtbild/", salt), v);
+        assert_ne!(app_nonce("https://photos.example/other", salt), v);
+        assert_ne!(
+            app_nonce("https://photos.example/lichtbild", "another-salt"),
+            v
+        );
+    }
 
     #[test]
     fn next_stays_inside_the_app() {

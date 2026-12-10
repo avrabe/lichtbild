@@ -1,0 +1,5 @@
+# The Android emulator's fixed alias for the computer it runs on (debug
+# builds of apps/android only), not an address of any real network.
+value:10\.0\.2\.2
+# Synthetic mDNS host names in src/mdns.rs's unit test.
+value:lichtbild-(our-photos|server)\.local

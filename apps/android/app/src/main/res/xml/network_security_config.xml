@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A house server may use a certificate from its own authority: trust the
+     ones the user installed as well as the system's (docs/api-v1.md). No
+     plain HTTP. -->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- Deliberate: until the house server has a publicly trusted
+                 certificate, its own authority is installed as a user CA. -->
+            <certificates src="user" tools:ignore="AcceptsUserCertificates" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
