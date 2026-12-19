@@ -93,10 +93,13 @@ fn link(vectors: &[Vec<i8>]) -> Vec<Vec<(u32, f32)>> {
         for (c, part) in out.chunks_mut(chunk).enumerate() {
             let (vectors, norms) = (&vectors, &norms);
             s.spawn(move || {
+                // Every look-alike of one face, before the closest are kept:
+                // one list per thread, as it can hold most of the library.
+                let mut near: Vec<(u32, f32)> = Vec::new();
                 for (o, slot) in part.iter_mut().enumerate() {
                     let i = c * chunk + o;
                     let a = &vectors[i];
-                    let mut near: Vec<(u32, f32)> = Vec::new();
+                    near.clear();
                     for (j, b) in vectors.iter().enumerate() {
                         if j == i {
                             continue;
@@ -108,8 +111,7 @@ fn link(vectors: &[Vec<i8>]) -> Vec<Vec<(u32, f32)>> {
                         }
                     }
                     near.sort_by(|x, y| y.1.total_cmp(&x.1).then(x.0.cmp(&y.0)));
-                    near.truncate(NEIGHBOURS);
-                    *slot = near;
+                    *slot = near[..near.len().min(NEIGHBOURS)].to_vec();
                 }
             });
         }
@@ -357,6 +359,17 @@ mod tests {
         assert_eq!(l[0].len(), 1);
         assert_eq!(l[0][0].0, 1);
         assert!(l[2].is_empty());
+    }
+
+    // rivet: verifies REQ-FACE-002
+    #[test]
+    fn links_take_no_more_room_than_the_links_kept() {
+        // One person in many photos: every face is close to every other.
+        let vs: Vec<_> = (0..400).map(|i| v(0, 1 + i % 7, 20)).collect();
+        let l = link(&vs);
+        assert!(l.iter().all(|x| x.len() == NEIGHBOURS));
+        let room: usize = l.iter().map(Vec::capacity).sum();
+        assert_eq!(room, vs.len() * NEIGHBOURS);
     }
 
     #[test]
